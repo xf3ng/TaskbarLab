@@ -2,86 +2,90 @@
 
 <h1 align="center">TaskbarLab</h1>
 
-<p align="center">简体中文 · <a href="README.zh-Hant.md">繁體中文</a> · <a href="README.en.md">English</a></p>
+<p align="center"><b>NextGen Taskbar for Windows 11</b></p>
 
-给 Windows 11 原生任务栏换一层外观：立体图标、分段布局、平滑的动画。原生任务栏照常运行，右键菜单、开始菜单、托盘都还是系统自己的；退出程序就恢复原样。
+<p align="center">English · <a href="README.zh-Hans.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
-不注入系统进程，不修改系统文件，不需要管理员权限，不联网。
+The native Windows 11 taskbar, a generation on: glass, a split layout, 3D icons and smooth motion. The taskbar itself keeps running. Its context menus, Start and the tray are still those of Windows, and when the program ends everything is as it was.
 
-![布局和材质：整条和分段，各有原生、奶玻璃、液态玻璃](docs/materials.zh-Hans.svg)
+It injects nothing into system processes, changes no system files, needs no administrator rights and never goes online.
 
-下文的图都是示意图，设置面板是实际画面。
+![Layouts and materials: the whole bar and split, each native, frosted and liquid](docs/materials.en.svg)
 
-## 功能
+The pictures on this page are drawings. Only the settings window is a screenshot.
 
-程序分两大模块：**任务栏**是底，**图标**站在上面。两边的设置互不依赖，可以任意搭配，例如整条布局加液态玻璃、平面图标加液态玻璃。
+## Features
 
-### 任务栏
+There are two halves: the **taskbar** is the ground, and the **icons** stand on it. Their settings do not depend on each other and can be combined freely.
 
-- 任务栏在哪一边、图标居中还是靠左，完全跟随 Windows 的设置，程序自动跟上
-- **布局：原生 / 分段**：原生是系统的整条任务栏；分段把小组件、应用和托盘分成几块，只留有内容的部分，三种材质一样高，四周留一点，宽度跟着图标数量变化
-- **材质：原生 / 奶玻璃 / 液态玻璃**：液态玻璃透出背后的壁纸，边缘有折射和亮边。天气和托盘的文字、图标取自系统自己画的那份，黑白的部分按壁纸明暗换成白色或黑色，点击照常由系统处理。奶玻璃让壁纸的颜色晕开、不留图案：底是一条安静的带子，天气、应用、托盘各在一个胶囊里，组内用细线隔开；文字按系统深浅色固定为黑或白，什么壁纸上都读得清。整条和分段两种布局用的是同一组胶囊，位置、大小、圆角都不变，切换时只有底带淡出
-- **装饰**：节日主题和飘落效果
-  - 圣诞：每一段的上沿积一层雪，玻璃边缘结霜，开始按钮戴一顶圣诞帽；没在用的应用图标上积着雪，鼠标指到会抖一抖，打开时抖落，离开后再慢慢积起来
-  - 羊年春节：细金边在两端收成祥云，玻璃偏暖，应用后面挂一盏羊角纹的灯笼，约一分钟轻晃一次，指到也晃，点一下会亮起来、大幅摆动并溅出金箔；没在用的应用图标上系着一小挂爆竹，鼠标指到会晃、冒几点火星，打开时炸开，火花四溅、纸屑飘落，没有声音，离开后再系上新的；当前应用的胶囊是金色
-  - 飘落效果单独选：六角雪花，或者花瓣和金箔
+### Taskbar
 
-### 图标
+- Which edge the taskbar is at, and whether icons are centred, is up to the settings of Windows. The program follows
+- **Layout: Native / Split**: native is the whole bar. Split cuts it into the widgets, the apps and the tray and keeps only what is used
+- **Material: Native / Frosted / Liquid**
+  - Liquid glass shows the wallpaper, bent and lit at the edges. The text and signs of the widgets and the tray are those of Windows, in black or white depending on the wallpaper
+  - Frosted glass keeps only the colours of the wallpaper. Widgets, apps and tray lie in a capsule each. Text follows the light or dark mode of Windows and can be read over any wallpaper
+- **Festive themes**
+  - Christmas: snow along the upper edge, frost in the glass, a hat on the Start button. Snow lies on the icons of apps that are not in use. It shakes under the pointer, falls off when the app is opened, and gathers again later
+  - Goat Year (Lunar New Year): a fine line of gold that ends in clouds, warm glass, and a lantern that sways now and then and lights up when you click it. Firecrackers hang on the icons of apps that are not in use and go off, without a sound, when the app is opened
+- **Falling**: snowflakes, or petals and leaf gold
 
-- **效果**：图标样式选“立体”时，读取每个应用自己的图标，加上厚度和光影，随鼠标倾斜，角标保留；“原生”是平的。占满方框的图标会略微缩小，让一排图标看起来一样大。搜索的四种显示方式都支持；显示为搜索框时，它是任务栏上的一个凹槽，深浅由材质决定，不会弹起
-- **动画**：平面图标在玻璃材质或程序自己的标记下也会动，幅度小一些：指到时微微抬起，按下时缩小；原生外观由系统自己动。立体图标：鼠标指到时弹起，按下时压进底座，松手弹回，拖动时跟着鼠标走、旁边的让位；窗口最小化时图标像接住它一样沉一下，还原时往上一顶。快慢和幅度不用设置，跟着鼠标走：慢慢移过弹到最高，快一些弹得矮，飞快划过不弹；离开时直接落回，鼠标越快收得越快；任务栏在屏幕顶部时弹得低一些
+### Icons
 
-  ![图标样式：原生是平的，立体有厚度，指到时弹起，按下时压进底座](docs/icons.zh-Hans.svg)
+- **Icons: Native / 3D**: 3D takes the icon of every app, gives it thickness and light, and tilts it towards the pointer. Badges stay
 
-- **拖出落位**：把任务栏图标往屏幕里拉，或者按住等它抖一下，拖到屏幕一边或一角松手，窗口就贴靠到那里；松手前会亮出位置，图标旁边还有一条就近的格子。没打开的应用先占好位置，窗口出来就放进去。拖回任务栏或按 Esc 取消。落位用的是 Windows 自己的贴靠，以管理员身份运行的窗口移不动
-- **应用状态**：用什么样子告诉你应用在运行、是不是当前窗口，二选一，和三种材质可以任意搭配
-  - 原生：系统原来的样子，长短和颜色都取自系统自己的标记。短灰条 = 在运行，主题色长条加淡淡的高亮 = 当前窗口
-  - 融合：当前应用的图标在一块从窗口伸下来的标签上，和窗口融成一体，切换时滑过去；标签的颜色跟随系统的应用深浅色。其他在运行的应用脚下是一枚小灰点，和系统的一样长；当前应用的是主题色胶囊；什么都没有 = 没运行。鼠标指到一个应用时，标签从窗口边缘滑下来，开着不止一个窗口的，后面再露出一层
-  - 消息提醒和复制进度在哪种样式下都会亮，沿用系统的颜色和长度
+  ![Icons: flat, with thickness, jumping under the pointer, giving way when pressed](docs/icons.en.svg)
 
-  ![应用状态：左边原生，右边融合](docs/states.zh-Hans.svg)
+- **Motion**: icons jump under the pointer and give way when pressed. Pace and height need no setting: they follow the pointer. Move slowly and an icon jumps all the way, rush past and it stays still
+- **Drag to snap**: pull an icon from the taskbar to a side or a corner of the screen, and its window snaps there. An app that is not running is started and put there. Drop it on the taskbar or press Esc to cancel. Windows that run as administrator cannot be moved
+- **App state: Native / Merged**
+  - Native: the marks of Windows as they are
+  - Merged: the icon of the app in front stands on a tab that comes down from its window. Other running apps have a grey dot. Under the pointer a tab slides out, with a second one behind it when the app has more than one window
+  - Messages and the progress of a copy light up in either case
 
-### 其他
+  ![App state: native on the left, merged on the right](docs/states.en.svg)
 
-- **副屏任务栏**：跟随 Windows 的设置。Windows 在哪些显示器上显示任务栏、上面有哪些应用，有没有搜索框、天气和时间，程序都照样套用，不增不减
-- **设置面板**：点托盘图标打开。修改立即生效
-- **默认值**：第一次运行时全部是 Windows 原生的样子，选了什么才变什么。改动只管这一次运行，想让某一项下次启动还在，点它名字后面的“设为默认”，或者用最下面的“全部设为默认”。“恢复默认”回到你设的默认，“全部原生”回到系统原来的样子
-- **语言**：简体中文、繁體中文、English，默认跟随 Windows
+### More
 
-  <img src="docs/settings.zh-Hans.png" width="420" alt="设置面板">
+- **Other screens**: taskbars on other screens look the same. Which apps, widgets and clock they show is up to Windows
+- **Settings**: click the icon in the tray. Changes work at once
+- **Defaults**: at the first start everything looks as Windows has it. What you change lasts until the program ends. To have something at every start, click **Keep** behind its name, or **Save all** at the bottom. **Restore** goes back to your defaults, **All native** to the look of Windows
+- **Language**: simplified Chinese, traditional Chinese and English. By default that of Windows
 
-## 运行条件
+  <img src="docs/settings.en.png" width="460" alt="The settings window">
 
-| 项目 | 要求 |
+## Requirements
+
+| | |
 |---|---|
-| 系统 | Windows 11 64 位（x64）。只在 26H2（26300.10251）上测试过 |
-| 显卡 | 支持 Direct3D 11，核显即可 |
-| 权限 | 普通用户，不需要管理员 |
-| 依赖 | 无，不需要安装运行库 |
+| System | Windows 11, 64 bit (x64). Only tested on 26H2 (26300.10251) |
+| Graphics | Direct3D 11, integrated graphics are enough |
+| Rights | An ordinary user |
+| Dependencies | None |
 
-程序没有代码签名，首次运行时 SmartScreen 可能提示，杀毒软件或企业安全软件也可能拦截。公司电脑请先征得 IT 同意。
+The program is not signed. SmartScreen may warn at the first start, and security software may block it. On a computer of your company, ask IT first.
 
-## 安装和卸载
+## Install and uninstall
 
-1. 解压安装包，双击 `install.cmd`。程序装到 `%USERPROFILE%\TaskbarLab`，并在开始菜单添加 TaskbarLab
-2. 点托盘里的图标打开设置。Windows 默认把新图标收在“^”里，可以拖出来
-3. 卸载：双击 `%USERPROFILE%\TaskbarLab\uninstall.cmd`
+1. Unpack the zip and run `install.cmd`. The program goes to `%USERPROFILE%\TaskbarLab` and gets an entry in the Start menu
+2. Click the icon in the tray to open the settings. Windows keeps new icons behind “^” at first; you can drag it out
+3. To uninstall, run `%USERPROFILE%\TaskbarLab\uninstall.cmd`
 
-也可以不安装，直接双击 `taskbar-lab.exe`。
+You can also run `taskbar-lab.exe` without installing it.
 
-如果程序意外退出后任务栏仍缺一块或看不见，运行 `taskbar-lab.exe restore`，或在任务管理器里重启“Windows 资源管理器”。
+If a part of the taskbar is missing after the program ended unexpectedly, run `taskbar-lab.exe restore`, or restart Windows Explorer in the Task Manager.
 
-## 从源码编译
+## Build from source
 
-需要 Rust 1.88 或更新版本，两种方式任选。
+You need Rust 1.88 or newer.
 
-**已安装 Visual Studio C++ 生成工具**（此方式尚未测试）：
+**With the Visual Studio C++ build tools** (not tested yet):
 
 ```powershell
 cargo build --release
 ```
 
-**没有 Visual Studio**，使用 GNU 工具链和 Git Bash：
+**Without Visual Studio**, with the GNU toolchain and Git Bash:
 
 ```bash
 rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
@@ -89,97 +93,69 @@ rustup default stable-x86_64-pc-windows-gnu
 bash build.sh
 ```
 
-`build.sh` 会先编译 `tools/dlltool.rs`。Rust 的 GNU 工具链自带的 dlltool 缺少汇编器，这个小程序改用工具链里的 `lld-link` 生成导入库。
+`build.sh` first compiles `tools/dlltool.rs`: the dlltool that comes with the GNU toolchain of Rust lacks an assembler, and this small program makes the import libraries with `lld-link` instead.
 
-## 命令行
+## Command line
 
-| 命令 | 作用 |
+| Command | |
 |---|---|
-| `taskbar-lab` | 启动；已在运行时打开设置 |
-| `taskbar-lab stop` | 停止并恢复任务栏 |
-| `taskbar-lab restore` | 只恢复任务栏形状 |
-| `taskbar-lab read` | 列出任务栏上的按钮，不做改动 |
-| `taskbar-lab windows` | 列出每个窗口属于哪个图标 |
-| `taskbar-lab place <应用> <0-5>` | 测试用：把应用放到半屏（0、1）或四角（2 到 5） |
-| `taskbar-lab both 20` | 运行 20 秒后自动退出，用于测试 |
+| `taskbar-lab` | Start, or open the settings when it runs already |
+| `taskbar-lab stop` | End and give the taskbar back |
+| `taskbar-lab restore` | Only give the taskbar its shape back |
+| `taskbar-lab read` | List the buttons of the taskbar |
+| `taskbar-lab windows` | List which window belongs to which button |
+| `taskbar-lab place <app> <0-5>` | For tests: put an app on a half (0, 1) or a corner (2 to 5) |
+| `taskbar-lab both 20` | For tests: end by itself after 20 seconds |
 
-默认值保存在程序旁边的 `settings.ini`，本次运行的改动记在 `session.ini`，只在程序崩溃重启后用来恢复。
+The defaults are in `settings.ini` next to the program. `session.ini` holds what was changed since the start and is only used after a crash.
 
-## 工作原理
+## How it works
 
-- 通过 UI Automation 读取原生按钮的位置，用 `SetWindowRgn` 裁掉空白部分
-- 图标画在一个点击穿透、归任务栏所有的窗口上，由 Windows Composition 交给显卡绘制
-- 应用区的底板、高亮、运行标记和图标全部由程序绘制，系统自己的那一排始终盖在下面，所以没有拼接痕迹；底板只盖住图标所在的那一段，其余地方就是真实的任务栏；底色从任务栏边缘实时取样，角标、进度和消息提醒的颜色取自任务栏自己的画面
-- 玻璃材质盖满整条时，系统自己的任务栏设成看不见（位置、点击、内容都保留），所以打开任务视图或开始菜单、系统把它提到最上层时，也不会闪出原来的样子。另有一个很小的守护进程只等主程序结束：无论怎么结束，任务栏都会还原；主程序卡死约 20 秒也会被结束并还原
-- 不反复截图：按钮增减、角标、进度、闪动、换前台窗口都由系统通知触发，跟到画面静止就停；另有 5 秒一次的兜底检查
-- 所有显示器的任务栏由同一个进程负责，每条任务栏一个线程，各有各的缩放、颜色和按钮，互不影响
-- 裁剪任务栏由单独的线程完成，资源管理器忙的时候不会拖住动画
+- The places of the native buttons are read with UI Automation. `SetWindowRgn` cuts away the empty parts
+- Everything is drawn on a click-through window owned by the taskbar, with Windows Composition. Every click goes to the native taskbar below
+- While glass covers all of it, the native taskbar is made invisible, but keeps its place and takes the clicks. A small second process waits for the first one to end and then restores the taskbar, whatever the reason. A program that hangs is ended after about 20 seconds
+- No screenshots in a loop: notifications of Windows tell when something has changed
+- One process looks after the taskbars of all screens, with a thread for each
 
-| 模块 | 文件（`src/` 下） | 内容 |
-|---|---|---|
-| 任务栏 | `taskbar/mod.rs` | 把下面几层叠在一起：底板、边线、抓手 |
-| | `taskbar/layout.rs` | 布局：三段的展开、收拢和增减 |
-| | `system/desktop.rs`、`taskbar/material.rs` | 材质：取桌面画面；算折射和亮边 |
-| | `taskbar/milk.rs` | 奶玻璃：糊开壁纸，画底带、胶囊和细线 |
-| | `taskbar/content.rs` | 玻璃上的天气和托盘内容 |
-| 图标 | `icons/mod.rs` | 一排图标的增减和状态 |
-| | `icons/picture.rs`、`icons/piece.rs` | 效果：取图标、做厚度和倾斜 |
-| | `icons/motion.rs` | 动画：弹起、按压、移动，只有数值 |
-| | `icons/base.rs`、`icons/tab.rs` | 应用状态：胶囊和高亮；当前应用的标签 |
-| | `icons/hand.rs`、`system/window.rs` | 拖出落位：跟手的图标和位置预览；找到窗口并贴靠 |
-| | `icons/search.rs` | 搜索框：凹槽，内容取自系统 |
-| | `theme/bits.rs` | 雪屑、火星和纸屑 |
-| | `icons/heap.rs` | 图标上的积雪或爆竹，什么时候有、抖动、落下或炸开 |
-| | `icons/order.rs`、`icons/follow.rs` | 拖动排序；查出窗口属于哪个图标 |
-| | `icons/peek.rs` | 鼠标指到时滑下来的标签，和后面露出的一层 |
-| 质感 | `skin.rs` | 材质给图标周围提供的色调：标签、凹槽、悬停色；两边互不认识 |
-| 装饰 | `theme/` | 节日主题的素材、上沿和玻璃的装扮、飘落效果 |
-| 总装 | `overlay.rs`、`canvas.rs` | 点击穿透的窗口，把两大模块叠起来；共用的绘图工具 |
-| 系统 | `system/native.rs`、`system/frame.rs` | 读取和裁剪原生任务栏；从它的画面取颜色、角标和托盘内容 |
-| | `system/sense.rs`、`system/state.rs` | 听系统通知，填写状态表；绘制只认这张表 |
-| | `system/bar.rs`、`system/light.rs` | 每条任务栏自己的状态；系统的深浅色和主题色 |
-| | `system/log.rs`、`system/listen.rs` | 日志和崩溃恢复；调试用 |
-| 设置 | `settings/` | 设置面板、托盘菜单、配置；`words.rs` 管语言 |
-| 运行 | `session/mod.rs` | 主循环，一步一个函数：任务栏变化、设置、新状态、形状、绘制、休眠 |
-| | `session/pointer.rs`、`session/screens.rs`、`session/guard.rs` | 鼠标在任务栏上的按住、拖动和拖出；副屏线程；守护进程 |
-| | `main.rs`、`image.rs` | 命令行和启动；两边共用的图片类型 |
+| Part | Files in `src/` |
+|---|---|
+| The bar: layout, glass, what lies on it | `taskbar/` |
+| The icons: pictures, motion, state, snow and firecrackers | `icons/` |
+| Themes and what falls | `theme/` |
+| Reading the native taskbar, light and dark, logs | `system/` |
+| The settings window, the tray menu, languages (`words.rs`) | `settings/` |
+| The main loop, the pointer, other screens, the guard | `session/` |
+| The window and the drawing tools | `overlay.rs`, `canvas.rs`, `skin.rs` |
 
-## 添加主题
+**A new theme** is an entry in `THEMES` in `src/theme/mod.rs`. **A new language** is another field of `T` in `src/settings/words.rs`; the compiler then shows every text that is missing. The drawings on this page are made by `node tools/pictures.js docs`.
 
-在 `src/theme/mod.rs` 的 `THEMES` 里加一项，写明上沿和玻璃里画什么、开始按钮上戴什么、应用后面挂什么、当前应用怎样标出，都可以留空，设置面板会自动出现新选项。
+## Graphics load
 
-## 添加语言
+The program itself needs next to nothing. What falls makes Windows draw the desktop again at every step, which counts for the “Desktop Window Manager”. It is limited to about 10 steps a second and stops in full screen, on the lock screen and after a minute without input. Set **Falling** to **Off** to save that.
 
-界面上的文字都写成 `T(简体, 繁体, 英文)`，和用到它的代码放在一起。加一种语言要给 `src/settings/words.rs` 里的 `T` 加一栏，编译器会指出每一处要补的地方。README 的示意图由 `node tools/pictures.js docs` 生成，文字在脚本开头。
+## Log
 
-## 显卡占用
+`taskbar-lab.log` next to the program tells when it started and ended and why, changes of the taskbar and the settings, and errors. The menu in the tray opens it. It is at most 256 KB, and only the last two are kept. There are no window titles, file names or names of programs you opened in it. Please attach it when you report a problem.
 
-程序自己几乎不用显卡。飘落效果每动一次，系统就要重画一次桌面，所以占用记在“桌面窗口管理器”上；开着远程控制软件时，它也要多传一次画面。飘落因此限制为每秒约 10 次，全屏、锁屏、任务栏隐藏或 1 分钟没有操作时停止。想再省一点，可以把“飘落效果”设为“关”，节日主题会保留。
+After a crash the taskbar is restored first, and then the program starts again, at most three times in a row.
 
-## 日志
+## Privacy
 
-程序目录里的 `taskbar-lab.log` 记录启动和退出的原因、任务栏的变化、设置改动、错误和崩溃位置，也可以从托盘菜单打开。单个文件不超过 256 KB，只保留最近两份。日志里没有窗口标题、文件名或你打开了什么程序。报告问题时附上它会很有帮助。
+The program looks at the taskbar itself, for colours and badges, and not at your windows. For glass it also takes a picture of the desktop, wallpaper and icons, and keeps only the strip behind the taskbar. None of it is written to disk or sent anywhere.
 
-如果程序崩溃，会先恢复任务栏的原样，再自动重启；连续三次都失败就不再重启。
+## Known limits
 
-## 隐私
+- Glass shows the wallpaper, not a window behind the taskbar, and does not follow a live wallpaper
+- With everything native, icons and marks are drawn by Windows and the program changes nothing
+- When a window does not touch the taskbar, a merged tab has nothing to join. Windows with colourful frames can differ a little from their tab
+- After a change of the size or place of the taskbar or of the display scaling it takes 1.5 to 3 seconds until everything is back
+- With a taskbar that hides itself, the look comes when it is first shown
+- At the left or right edge themes have no snow or gold along the bar, and nothing falls
+- Badges, flashing and progress are recognized in the picture of the taskbar. A few apps may be read wrong
+- With the native material the taskbar may flash once when Task View opens or closes
+- Not tested yet: ARM64, running for days, recovery from a hang, the search box with small taskbar buttons, themes at the top or the sides
+- It relies on how the taskbar of Windows 11 is built. A new version of Windows may need changes
 
-程序只看任务栏自己的画面，用来取颜色和角标，不截取你的窗口。开启液态玻璃时还会取一张桌面的画面（壁纸和桌面图标），只留任务栏背后那一条。这些画面不写入硬盘，不发送到任何地方。
+## License
 
-## 已知限制
-
-- 玻璃材质只透出壁纸，不透出拖到任务栏后面的窗口，动态壁纸也不会跟着动；托盘里会闪动的图标最多慢 1 秒
-- 图标样式选“原生”、使用原生材质、没有主题，应用状态也是“原生”时，图标和标记都由系统自己画
-- 窗口没有贴着任务栏时，标签上方没有东西可连，只是从任务栏边缘伸出的一块亮面；彩色界面的软件，标签颜色会和窗口有一点差别
-- Windows 自己的任务栏偶尔会丢掉几个应用图标，只剩运行标记，重启“Windows 资源管理器”才会回来。程序运行时会补画上去，并在日志里记下时间
-- 切换任务栏大小、位置或显示缩放时，要等资源管理器重建完任务栏才能重新套用，一般 1.5–3 秒
-- 开启“自动隐藏任务栏”时，如果程序在任务栏隐藏期间启动，要等它第一次弹出后才套用外观
-- 任务栏在左右两侧时，节日主题没有上沿的积雪或金边，也没有飘落效果
-- 角标、闪动和进度是从任务栏的画面里认出来的，少数应用的特殊画法可能认错
-- 原生材质下开关任务视图时，任务栏颜色可能闪一下。副屏上这一下系统自己也有；玻璃材质不受影响
-- 尚未测试：ARM64，长时间（数天）连续运行，程序卡死后的自动还原，小任务栏按钮下的搜索框，任务栏在顶部或左右两侧时的节日主题
-- 依赖 Windows 11 任务栏的内部结构，系统大版本更新后可能需要适配
-
-## 许可证
-
-[MIT](LICENSE)。使用的第三方组件见 [THIRD-PARTY.txt](THIRD-PARTY.txt)。各应用图标归其所有者，程序只在运行时从本机读取，不随程序分发。
+[MIT](LICENSE). Third-party components are listed in [THIRD-PARTY.txt](THIRD-PARTY.txt). The icons of apps belong to their owners. The program reads them from your computer and does not come with any.

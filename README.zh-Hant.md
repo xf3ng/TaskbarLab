@@ -2,9 +2,11 @@
 
 <h1 align="center">TaskbarLab</h1>
 
-<p align="center"><a href="README.md">简体中文</a> · 繁體中文 · <a href="README.en.md">English</a></p>
+<p align="center"><b>NextGen Taskbar · 次世代 Windows 11 工作列</b></p>
 
-給 Windows 11 原生工作列換一層外觀：立體圖示、分段佈局、平滑的動畫。原生工作列照常執行，右鍵選單、開始功能表、通知區域都還是系統自己的；結束程式就恢復原樣。
+<p align="center"><a href="README.md">English</a> · <a href="README.zh-Hans.md">简体中文</a> · 繁體中文</p>
+
+讓 Windows 11 原生工作列更進一代：玻璃材質、分段佈局、立體圖示、平滑的動畫。原生工作列照常執行，右鍵選單、開始功能表、通知區域都還是系統自己的；結束程式就恢復原樣。
 
 不注入系統處理程序，不修改系統檔案，不需要系統管理員權限，不連網。
 
