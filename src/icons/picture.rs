@@ -249,41 +249,9 @@ pub fn differ(a: &Image, b: &Image) -> bool {
     a.size != b.size || a.px.chunks_exact(4).zip(b.px.chunks_exact(4)).filter(|(a, b)| (0..4).any(|c| a[c].abs_diff(b[c]) > 60)).count() * 100 > a.size * a.size
 }
 
-/// The program's own icon: a blue tile with a thickness, a window on it and a taskbar with three apps.
+/// The program's own icon.
 pub fn logo(n: usize) -> Image {
-    let big = 256usize;
-    let rr = |x: f32, y: f32, l: f32, t: f32, r: f32, b: f32, rad: f32| {
-        let (dx, dy) = ((l + rad - x).max(x - r + rad).max(0.0), (t + rad - y).max(y - b + rad).max(0.0));
-        (rad - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0., 1.)
-    };
-    let mut px = vec![0u8; big * big * 4];
-    for y in 0..big {
-        for x in 0..big {
-            let (u, v) = (x as f32 + 0.5, y as f32 + 0.5);
-            let k = v / 256.;
-            let sky = [84. - 66. * k, 176. - 84. * k, 255. - 40. * k];
-            let shapes = [
-                (rr(u, v, 8., 26., 248., 252., 52.), [9., 48., 110.]),    // side
-                (rr(u, v, 8., 4., 248., 230., 52.), [170., 216., 255.]),  // light edge
-                (rr(u, v, 8., 10., 248., 230., 50.), sky),
-                (rr(u, v, 58., 44., 198., 128., 16.) * 0.42, [255.; 3]),  // window
-                (rr(u, v, 58., 44., 198., 66., 14.) * 0.5, [255.; 3]),
-                (rr(u, v, 32., 156., 224., 214., 20.), [150., 172., 200.]), // taskbar, side and top
-                (rr(u, v, 32., 146., 224., 204., 20.), [255.; 3]),
-                (rr(u, v, 50., 158., 88., 194., 9.), [22., 108., 220.]),
-                (rr(u, v, 109., 158., 147., 194., 9.), [28., 166., 106.]),
-                (rr(u, v, 168., 158., 206., 194., 9.), [245., 158., 28.]),
-            ];
-            let mut o = [0f32; 4];
-            for (a, c) in shapes {
-                for (i, w) in [c[2], c[1], c[0], 255.].into_iter().enumerate() {
-                    o[i] = w * a + o[i] * (1. - a);
-                }
-            }
-            (0..4).for_each(|c| px[(y * big + x) * 4 + c] = o[c] as u8);
-        }
-    }
-    resize(&Image { size: big, px }, n)
+    Image { size: n, px: super::logo::pixels(n) }
 }
 
 #[cfg(test)]

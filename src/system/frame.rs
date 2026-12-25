@@ -102,6 +102,17 @@ pub fn rim(scale: f32) -> i32 {
     (2.4 * scale).ceil() as i32
 }
 
+/// The two lines across the bar at which its colours are read. They must be free of what we draw, or we would copy ourselves for ever and
+/// never see that it has changed. Of a piece the side with the marks is ours, whatever hangs at the other one.
+fn rows(thick: i32, rim: i32, piece: bool, decor: bool, last: bool) -> [i32; 2] {
+    let (first, end) = (rim, thick - 1 - rim);
+    match (piece, decor) {
+        (true, _) => [if last { first } else { end }; 2],
+        (_, true) => [end; 2],
+        _ => [first, end],
+    }
+}
+
 /// Whether the running marks are at the lower or the right side of the icons.
 pub fn marks_last(wide: bool) -> bool {
     wide || here().mirror.load(Relaxed)
@@ -126,11 +137,7 @@ pub fn colors(bar: RECT, scale: f32) -> Option<Colors> {
     // a theme hangs along the upper edge
     let decor = wide && here().decor.load(Relaxed);
     let rim = rim(scale) + here().inset.load(Relaxed);
-    let mut rows = [if decor { thick - 1 - rim } else { rim }, thick - 1 - rim];
-    // of a piece one side is covered, where the marks are
-    if here().inset.load(Relaxed) > 0 && !decor {
-        rows = [rows[if marks_last(wide) { 0 } else { 1 }]; 2];
-    }
+    let rows = rows(thick, rim, here().inset.load(Relaxed) > 0, decor, marks_last(wide));
     let p = paint(if wide { long } else { 2 }, if wide { 2 } else { long }, |dc| unsafe {
         let s = GetDC(None);
         let ok = rows.iter().enumerate().all(|(i, at)| {
@@ -579,6 +586,15 @@ mod tests {
         assert_eq!((at(30).1, &s.color[at(30).0 * 4..at(30).0 * 4 + 4]), (0, &[20, 140, 250, 255][..]));
         assert!(at(61).1 > 240 && at(61).2 == 0 && at(131).1 > 240 && at(131).2 == 0);
         assert!([5, 50, 80, 105, 160, 195].iter().all(|x| (at(*x).1, at(*x).2) == (0, 0)), "neither the bar nor a highlight");
+    }
+
+    #[test]
+    fn colours_are_never_read_off_our_own_ground() {
+        for decor in [false, true] {
+            assert_eq!(rows(72, 10, true, decor, true), [10; 2], "of a piece the lower side is covered");
+            assert_eq!(rows(72, 10, true, decor, false), [61; 2]);
+        }
+        assert_eq!((rows(72, 4, false, false, true), rows(72, 4, false, true, true)), ([4, 67], [67, 67]));
     }
 
     #[test]

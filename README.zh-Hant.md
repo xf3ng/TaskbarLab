@@ -63,13 +63,17 @@
 
 程式沒有程式碼簽章，首次執行時 SmartScreen 可能提示，防毒軟體或企業安全軟體也可能攔截。公司電腦請先徵得 IT 同意。
 
-## 安裝和解除安裝
+## 使用和刪除
 
-1. 解壓縮安裝檔，按兩下 `install.cmd`。程式裝到 `%USERPROFILE%\TaskbarLab`，並在開始功能表新增 TaskbarLab
-2. 點通知區域裡的圖示開啟設定。Windows 預設把新圖示收在「^」裡，可以拖出來
-3. 解除安裝：按兩下 `%USERPROFILE%\TaskbarLab\uninstall.cmd`
+不需要安裝。
 
-也可以不安裝，直接按兩下 `taskbar-lab.exe`。
+1. 從 [Releases](https://github.com/xf3ng/TaskbarLab/releases) 下載 `TaskbarLab-…-portable.zip`，解壓縮到一個固定的資料夾，例如 `%USERPROFILE%\TaskbarLab`
+2. 按兩下 `taskbar-lab.exe`。第一次執行會自動開啟設定，以後點通知區域裡的圖示開啟。Windows 預設把新圖示收在「^」裡，可以拖出來
+3. 想登入後自動執行，在設定裡開啟「開機啟動」。移動資料夾以後要重新開啟一次
+4. 更新：先結束程式，再用新檔案覆蓋舊檔案，設定會保留
+5. 刪除：關掉「開機啟動」，點「結束程式」，再刪掉資料夾。設定和記錄檔都在裡面，不會留下別的東西
+
+如果用過舊版本的 `install.cmd`，請先執行 `%USERPROFILE%\TaskbarLab\uninstall.cmd`。
 
 如果程式意外結束後工作列仍缺一塊或看不見，執行 `taskbar-lab.exe restore`，或在工作管理員裡重新啟動「Windows 檔案總管」。
 

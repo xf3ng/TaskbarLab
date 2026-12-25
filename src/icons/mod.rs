@@ -17,6 +17,7 @@ pub mod base;
 pub mod follow;
 mod hand;
 mod heap;
+mod logo;
 pub mod motion;
 mod order;
 mod peek;
@@ -72,6 +73,17 @@ pub struct Icons {
     drag: Option<order::Drag>,
     began: Instant, // at first every app is new
     hand: Option<hand::Hand>,
+}
+
+/// Whether the icons have a thickness.
+fn solid(look: &Look) -> bool {
+    look.config.depth && !look.labels
+}
+
+/// The front of an icon. The light on it belongs to its thickness: a flat one is as the program has made it, or it would be paler than that
+/// of Windows.
+fn front(i: &Image, look: &Look) -> Image {
+    if solid(look) { icon::face(i) } else { i.clone() }
 }
 
 /// An app whose window is to come to a place: which one, where, on which screen, and what to say when it is there.
@@ -136,7 +148,7 @@ impl Icons {
             self.shares.insert(id.into(), share.unwrap_or(1.));
             let made = loaded.and_then(|i| {
                 let up = |i: &Image| self.cv.upload(i).map_err(|e| log!("ERROR picture of an icon: {e}")).ok();
-                Some((up(&icon::face(&i))?, up(&icon::side(&i))?, self.heap(&i, look)))
+                Some((up(&front(&i, look))?, up(&icon::side(&i))?, self.heap(&i, look)))
             });
             self.pictures.insert(id.into(), made);
         }
@@ -159,7 +171,7 @@ impl Icons {
 
     /// Another light or theme, or other settings: what was made for the old ones goes.
     pub fn restyle(&mut self, old: &Look, look: &Look) -> Result<()> {
-        if look.config.theme != old.config.theme {
+        if look.config.theme != old.config.theme || solid(look) != solid(old) {
             self.pictures.clear();
             self.tried.clear();
             self.badges.clear();
@@ -181,7 +193,7 @@ impl Icons {
         let middle = |r: &RECT| ((r.left + r.right) as f32 / 2. - bar.left as f32, (r.top + r.bottom) as f32 / 2. - bar.top as f32);
         let s = (ICON * u).round();
         let plain = frame::icon() / s;
-        let rise = if config.depth && !look.labels { 1. } else { 0. };
+        let rise = if solid(look) { 1. } else { 0. };
         let mut there: Vec<String> = vec![];
         let count = f.apps.len();
         // waves start in the middle of the row
@@ -200,7 +212,7 @@ impl Icons {
             let made = self.picture(&b.id, s as usize * 2, look, b.native.as_ref(), f);
             // for an app without an icon of its own the picture the taskbar shows has to do
             let native = b.native.as_ref();
-            let face = made.as_ref().map_or_else(|| native.map_or(0, hash), |_| 1 + config.theme as u64);
+            let face = made.as_ref().map_or_else(|| native.map_or(0, hash), |_| 1 + 2 * config.theme as u64 + solid(look) as u64);
             // a native picture is taken anew all the time and never quite the same: the first good one stays
             let same = at.is_some_and(|i| { let old = self.pieces[i].face; old == face || made.is_none() && old > 100 });
             if let (Some(i), true) = (at, same) {
@@ -211,7 +223,7 @@ impl Icons {
                 let heap = match (&made, native) { (Some(m), _) => m.2.clone(), (None, Some(i)) => self.heap(i, look), _ => None };
                 let (layers, size, plain) = match (made, native) {
                     (Some((face, side, _)), _) => { let n = s + icon::PAD as f32; (stack(&self.cv, &self.body, &face, &side, DEPTH, s * 0.026, n)?, n, plain / self.shares.get(&b.id).copied().unwrap_or(1.)) } // drawn at half size
-                    (None, Some(i)) => (stack(&self.cv, &self.body, &self.cv.upload(&icon::face(i))?, &self.cv.upload(&icon::side(i))?, DEPTH, s * 0.026, i.size as f32)?, i.size as f32, 1.),
+                    (None, Some(i)) => (stack(&self.cv, &self.body, &self.cv.upload(&front(i, look))?, &self.cv.upload(&icon::side(i))?, DEPTH, s * 0.026, i.size as f32)?, i.size as f32, 1.),
                     (None, None) => (vec![], s, 1.),
                 };
                 let mut motion = Motion::new((x, y), if first { 1. } else { 0. }, rising(k));
@@ -386,12 +398,15 @@ impl Icons {
         }
     }
 
-    /// Where the tabs hide the bar.
-    pub fn covers(&self) -> Option<(f32, f32)> {
-        match (self.tab.covers(), self.peek.covers()) {
+    /// Where the bar is hidden just below its edge.
+    pub fn covers(&self) -> Vec<(f32, f32)> {
+        let tabs = match (self.tab.covers(), self.peek.covers()) {
             (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
             (a, b) => a.or(b),
-        }
+        };
+        // and what stands up at the upper edge: a badge, or the hat
+        let high = self.pieces.iter().filter(|p| p.key.ends_with(" badge") || p.key == "hat").map(|p| (p.motion.to.0 - p.size / 2., p.motion.to.0 + p.size / 2.));
+        tabs.into_iter().chain(high).collect()
     }
 
     /// The button of an app at a place.

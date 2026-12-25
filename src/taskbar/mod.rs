@@ -141,8 +141,8 @@ impl Strip {
     }
 
     /// New colours of the bar. Something of ours `covers` a stretch of it: there it is taken for what it is on both sides.
-    pub fn colors(&mut self, mut now: Colors, covers: Option<(f32, f32)>, look: &Look) -> Result<()> {
-        if let Some((a, b)) = covers {
+    pub fn colors(&mut self, mut now: Colors, covers: Vec<(f32, f32)>, look: &Look) -> Result<()> {
+        for (a, b) in covers {
             // beyond the piece of the apps there is the desktop
             let ((from, to), edge) = (ends(&self.slots[APPS], look.wide()), 24. * look.scale);
             let (left, right) = (a > from as f32 + edge, b < to as f32 - edge);

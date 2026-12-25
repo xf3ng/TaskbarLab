@@ -5,6 +5,8 @@ use crate::theme::{FLAKES, Fall, PETALS, THEMES, Theme};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use windows::core::w;
 
 /// What may fall over the taskbar.
 pub const FALLS: [T; 3] = [T("关", "關", "Off"), T("雪花", "雪花", "Snow"), T("花瓣", "花瓣", "Petals")];
@@ -110,7 +112,7 @@ impl Config {
 
     fn write(&self, file: &str) {
         if let Err(e) = std::fs::write(dir().join(file), self.text()) {
-            log!("ERROR {file} not saved: {e}");
+            log!("ERROR the settings are not saved: {e}");
         }
     }
 }
@@ -138,9 +140,13 @@ fn reg(args: &[&str]) -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-/// Whether the program starts with Windows.
+/// Whether this very program starts with Windows, and not one that was moved or deleted since.
 pub fn autostart() -> bool {
-    reg(&["query", RUN, "/v", NAME]).is_some()
+    let mut v = [0u16; 1024];
+    let mut n = size_of_val(&v) as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!(r"SoftwareMicrosoftWindowsCurrentVersionRun"), w!("TaskbarLab"), RRF_RT_REG_SZ, None, Some(v.as_mut_ptr() as _), Some(&mut n)) };
+    let told = String::from_utf16_lossy(&v[..(n as usize / 2).min(v.len())]).to_lowercase();
+    r.is_ok() && std::env::current_exe().is_ok_and(|e| told.contains(&e.display().to_string().to_lowercase()))
 }
 
 /// A program started by a packaged app writes to a private copy of the registry that Windows never reads at sign-in.
@@ -150,7 +156,7 @@ pub fn sandboxed() -> bool {
     unsafe { GetCurrentPackageFullName(&mut n, None) }.0 == 122 // the buffer is too small: there is a name
 }
 
-/// Switches the start with Windows on or off. It starts a copy in the user's own folder, which stays when this one goes.
+/// Switches the start of this very program with Windows on or off. It stays where it is.
 pub fn set_autostart(on: bool) -> Result<(), String> {
     if !on {
         reg(&["delete", RUN, "/v", NAME, "/f"]);
@@ -159,13 +165,8 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     if sandboxed() {
         return Err(T("请从资源管理器双击启动程序，再打开这一项", "請從檔案總管按兩下啟動程式，再開啟這一項", "Start the program from File Explorer first").say().into());
     }
-    let home = PathBuf::from(std::env::var("USERPROFILE").map_err(|e| e.to_string())?).join("TaskbarLab");
-    let (exe, to) = (std::env::current_exe().map_err(|e| e.to_string())?, home.join("taskbar-lab.exe"));
-    if exe != to {
-        std::fs::create_dir_all(&home).and_then(|_| std::fs::copy(&exe, &to)).map_err(|e| format!("{}{e}", T("无法复制程序：", "無法複製程式：", "Cannot copy the program: ").say()))?;
-        let _ = std::fs::copy(dir().join("settings.ini"), home.join("settings.ini"));
-    }
-    reg(&["add", RUN, "/v", NAME, "/t", "REG_SZ", "/d", &format!("\"{}\" both 0", to.display()), "/f"]).map(|_| ()).ok_or(T("无法写入开机启动项", "無法寫入開機啟動項目", "Cannot write the startup entry").say().into())
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    reg(&["add", RUN, "/v", NAME, "/t", "REG_SZ", "/d", &format!("\"{}\" both 0", exe.display()), "/f"]).map(|_| ()).ok_or(T("无法写入开机启动项", "無法寫入開機啟動項目", "Cannot write the startup entry").say().into())
 }
 
 #[cfg(test)]

@@ -65,13 +65,17 @@ There are two halves: the **taskbar** is the ground, and the **icons** stand on 
 
 The program is not signed. SmartScreen may warn at the first start, and security software may block it. On a computer of your company, ask IT first.
 
-## Install and uninstall
+## Start and remove
 
-1. Unpack the zip and run `install.cmd`. The program goes to `%USERPROFILE%\TaskbarLab` and gets an entry in the Start menu
-2. Click the icon in the tray to open the settings. Windows keeps new icons behind “^” at first; you can drag it out
-3. To uninstall, run `%USERPROFILE%\TaskbarLab\uninstall.cmd`
+There is nothing to install.
 
-You can also run `taskbar-lab.exe` without installing it.
+1. Download `TaskbarLab-…-portable.zip` from [Releases](https://github.com/xf3ng/TaskbarLab/releases) and unpack it to a folder where it can stay, for example `%USERPROFILE%\TaskbarLab`
+2. Run `taskbar-lab.exe`. At the first start the settings open. Later, click the icon in the tray; Windows keeps new icons behind “^” at first, and you can drag it out
+3. To have it at every sign-in, switch on **Start with Windows** in the settings. When you move the folder, switch it on again
+4. To update, quit the program and put the new files over the old ones. Your settings stay
+5. To remove it, switch **Start with Windows** off, choose **Quit** and delete the folder. The settings and the log are in it, and nothing else is left
+
+If you used the `install.cmd` of an older version, run `%USERPROFILE%\TaskbarLab\uninstall.cmd` first.
 
 If a part of the taskbar is missing after the program ended unexpectedly, run `taskbar-lab.exe restore`, or restart Windows Explorer in the Task Manager.
 

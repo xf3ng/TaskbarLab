@@ -50,6 +50,8 @@ pub struct Piece {
     pub turn: f32, // so that the two ends are not the same
 }
 
+/// From here on nothing may lie on a piece but near its ends.
+pub const FREE: f32 = 2.6;
 /// How far what lies along the edge may reach above it.
 pub const ABOVE: f32 = 6.;
 /// How big the picture of what hangs is, and the room it takes along the bar.
@@ -91,7 +93,8 @@ fn inside(p: &Piece, x: f32, y: f32) -> f32 {
 
 const SNOW: [(f32, [f32; 3]); 3] = [(0., [255.; 3]), (0.55, [246., 250., 255.]), (1., [193., 214., 241.])];
 
-/// Snow along the upper edge: high near the ends, thin between them. The window of the app in front comes down through it.
+/// Snow along the upper edge: high near the ends, thin between them. The window of the app in front comes down through it. Away from
+/// the ends it is heaped up and hardly comes down: just below the edge the colours of the bar are read (`frame::colors`).
 fn snow(b: &mut Board, p: &Piece, end: bool) {
     let waves = |x: f32| 0.9 * (x * 0.23 + p.turn).sin() + 0.55 * (x * 0.61 + 2. * p.turn).sin();
     let deep = |x: f32| if end {
@@ -105,10 +108,12 @@ fn snow(b: &mut Board, p: &Piece, end: bool) {
     b.lay((all.0, (all.1.0, 24.)), |x, y| {
         let t = deep(x).max(0.);
         let edge = if end && x < p.round { p.round - (p.round.powi(2) - (p.round - x.max(0.)).powi(2)).max(0.).sqrt() } else { 0. };
-        let (top, low) = (edge - (t * 0.4).min(1.9), edge + t * 0.85);
+        let most = FREE - 1.45 + 0.3 * (x * 0.37 + p.turn).sin() + if end { 5. * ((23. - x) / 8.).clamp(0., 1.) } else { 0. };
+        let down = (t * 0.85).min(most);
+        let (top, low) = (edge - (t * 1.25 - down).clamp((t * 0.4).min(1.9), 3.4), edge + down);
         let cover = ((y - top) * k + 0.5).min((low - y) * k + 0.5).clamp(0., 1.) * (t * 2.).min(1.);
         // it throws a little shade on what is below
-        let dark = if y > low { 0.36 * (-(y - low) / 1.1).exp() * (t / 2.).min(1.) } else { 0. };
+        let dark = if y > low { 0.36 * (-(y - low) / 1.1).exp() * (t / 2.).min(1.) * if down < most { 1. } else { (1.2 - (y - low)).clamp(0., 1.) } } else { 0. };
         let white = shade(&SNOW, (y - top) / (low - top).max(0.5));
         let a = cover + dark * (1. - cover);
         (std::array::from_fn(|i| (white[i] * cover + [40., 70., 110.][i] * dark * (1. - cover)) / a.max(0.001)), a)
@@ -397,8 +402,10 @@ mod tests {
                 draw(&mut b, &p);
                 let (px, n) = (b.bytes(false), b.w as usize);
                 let row = |y: f32| share(&px, n, (14. * k) as usize, (22. * k) as usize, ((y + ABOVE) * k) as usize);
-                assert!(row(0.9) > 0.9, "{round} {k}: {}", row(0.9));
-                assert!(row(13.) < 0.02 && row(-4.) == 0.);
+                assert!(row(0.4) > 0.85, "{round} {k}: {}", row(0.4));
+                assert!(row(13.) < 0.02 && row(-5.) == 0.);
+                let free = share(&px, n, (24. * k) as usize, n, ((FREE + 0.3 + ABOVE) * k).ceil() as usize);
+                assert!(free < 0.02, "{round} {k}: the colours of the bar cannot be read, {free}");
                 assert!(px.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])), "premultiplied");
             }
         }

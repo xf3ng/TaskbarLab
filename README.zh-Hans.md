@@ -63,13 +63,17 @@
 
 程序没有代码签名，首次运行时 SmartScreen 可能提示，杀毒软件或企业安全软件也可能拦截。公司电脑请先征得 IT 同意。
 
-## 安装和卸载
+## 使用和删除
 
-1. 解压安装包，双击 `install.cmd`。程序装到 `%USERPROFILE%\TaskbarLab`，并在开始菜单添加 TaskbarLab
-2. 点托盘里的图标打开设置。Windows 默认把新图标收在“^”里，可以拖出来
-3. 卸载：双击 `%USERPROFILE%\TaskbarLab\uninstall.cmd`
+不需要安装。
 
-也可以不安装，直接双击 `taskbar-lab.exe`。
+1. 从 [Releases](https://github.com/xf3ng/TaskbarLab/releases) 下载 `TaskbarLab-…-portable.zip`，解压到一个固定的文件夹，例如 `%USERPROFILE%\TaskbarLab`
+2. 双击 `taskbar-lab.exe`。第一次运行会自动打开设置，以后点托盘里的图标打开。Windows 默认把新图标收在“^”里，可以拖出来
+3. 想登录后自动运行，在设置里打开“开机启动”。挪动文件夹以后要重新打开一次
+4. 更新：先退出程序，再用新文件覆盖旧文件，设置会保留
+5. 删除：关掉“开机启动”，点“退出程序”，再删掉文件夹。设置和日志都在里面，不会留下别的东西
+
+如果用过旧版本的 `install.cmd`，请先运行 `%USERPROFILE%\TaskbarLab\uninstall.cmd`。
 
 如果程序意外退出后任务栏仍缺一块或看不见，运行 `taskbar-lab.exe restore`，或在任务管理器里重启“Windows 资源管理器”。
 
