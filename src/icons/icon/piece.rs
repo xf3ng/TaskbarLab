@@ -1,5 +1,6 @@
 //! How an icon looks: layers with a thickness, seen from the front, that turn.
-use super::{base::Base, heap::Heap, motion::Motion};
+use super::motion::Motion;
+use super::super::{state::base::Base, wears::{crackers::Crackers, heap::Heap}};
 use crate::canvas::{Canvas, Look};
 use crate::frame;
 use windows::UI::Composition::*;
@@ -12,6 +13,7 @@ pub const DEPTH: usize = 6; // layers of an icon's side
 /// Something with a thickness that turns towards the pointer: an icon, its badge, the hat on it.
 pub struct Piece {
     pub key: String,
+    pub to: ContainerVisual, // the layer of its button it is in
     pub face: u64, // which pictures it is made of
     pub area: RECT,
     pub size: f32,
@@ -19,7 +21,7 @@ pub struct Piece {
     pub swing: f32, // how far it turns, 1 = an app icon
     pub layers: Vec<(SpriteVisual, f32)>, // back to front with their depth in pixels
     pub heap: Option<Heap>, // what a theme lays on it
-    pub told: (bool, bool), // the app was in front at the last step, and the pointer on it
+    pub string: Option<Crackers>, // or hangs on it
     pub motion: Motion,
     pub base: Option<Base>, // what it stands on
 }
@@ -36,7 +38,7 @@ impl Piece {
     }
 
     /// Places everything for this moment. `grown`: while it is carried it is a little larger. `room`: there is some above the bar.
-    pub fn place(&self, look: &Look, grown: f32, room: bool) -> Result<()> {
+    pub fn place(&mut self, look: &Look, grown: f32, room: bool) -> Result<()> {
         let m = &self.motion;
         // how high they jump and how far that may go: at the upper edge of the screen there is little room
         let (lift, most) = if room { (8., 22.) } else { (5., 8.) };
@@ -49,10 +51,13 @@ impl Piece {
         let (lift, squeeze) = (lift * flat(0.3), 0.13 / flat(0.72));
         // up from below and a little past its size, then back; closing is the plain way down
         let pop = if m.gone { 1. + 0.65 * t } else { 1. + (spring + 1.) * t * t * t + spring * t * t };
-        let size = pop * grown * (self.plain + (1. - self.plain) * up) * (1. + swell * m.hop.0 - squeeze * m.dip.0);
+        let now = pop * grown * (1. + swell * m.hop.0 - squeeze * m.dip.0);
+        // on a low piece of the bar the mark is close to the icon: a thick one makes room
+        let close = if look.skin().low { up } else { 0. };
+        let size = now * (self.plain + (1. - self.plain) * up) * if self.base.is_some() { 1. - 0.05 * close } else { 1. };
         // from where it hovers a press brings it most of the way down again
         let push = if m.dip.0 > 0. { 3.5 * frame::app() + 0.6 * lift * m.hop.0.max(0.) } else { 6. * frame::app() } * flat(0.3);
-        let drop = if m.gone { -t * 0.3 } else { t * t * 0.35 } * self.size - if self.swing > 0. { look.scale * up } else { 0. } - (lift * m.hop.0 - push * m.dip.0).min(most);
+        let drop = if m.gone { -t * 0.3 } else { t * t * 0.35 } * self.size - if self.swing > 0. { look.scale * (up + close) } else { 0. } - (lift * m.hop.0 - push * m.dip.0).min(most);
         let (ax, ay) = (((20. - m.tilt.1 * 16.) * up).to_radians(), (m.tilt.0 * 24. * self.swing * up).to_radians());
         let put = |v: &SpriteVisual, w: f32, h: f32, y: f32| v.SetOffset(Vector3 { X: m.at.0 - w / 2., Y: m.at.1 + y - h / 2., Z: 0. });
         let seen = (m.seen * 1.6).clamp(0., 1.) * if m.faint { 0.25 } else { 1. };
@@ -72,12 +77,15 @@ impl Piece {
             h.v.SetOpacity(seen * h.lies.seen())?;
             h.v.SetTransformMatrix(project(ax, ay, 0., h.size))?;
         }
+        if let Some(s) = &mut self.string {
+            s.place((m.at.0, m.at.1 + drop), self.size * size, now * (1. + 0.12 * up), seen, frame::app())?;
+        }
         Ok(())
     }
 
     /// Every visual of it.
-    pub fn visuals(&self) -> impl Iterator<Item = &SpriteVisual> {
-        self.layers.iter().map(|l| &l.0).chain(self.heap.iter().map(|h| &h.v))
+    pub fn visuals(&self) -> impl Iterator<Item = Visual> {
+        self.layers.iter().map(|l| l.0.cast()).chain(self.heap.iter().map(|h| h.v.cast())).chain(self.string.iter().map(|s| s.root.cast())).flatten()
     }
 }
 

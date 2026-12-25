@@ -26,7 +26,11 @@ struct Bit {
     age: f32,
     life: f32,
     turns: f32,
+    floor: Option<f32>, // where it comes to lie
+    lies: bool,
 }
+
+const BLOWN: f32 = 0.6; // what lies there is blown away in the end, seconds
 
 pub struct Bits {
     cv: Canvas,
@@ -62,6 +66,11 @@ impl Bits {
 
     /// `n` of them from a stretch as wide as `reach` to both sides of `at`. `u`: pixels to a unit.
     pub fn throw(&mut self, s: &'static Stuff, n: usize, at: (f32, f32), reach: f32, u: f32) -> Result<()> {
+        self.strew(s, n, at, reach, u, None)
+    }
+
+    /// The same, but they come to lie at a height and stay there for most of their life.
+    pub fn strew(&mut self, s: &'static Stuff, n: usize, at: (f32, f32), reach: f32, u: f32, floor: Option<f32>) -> Result<()> {
         if !self.brushes.iter().any(|b| b.0 == s.key) {
             self.brushes.push((s.key, self.cv.upload(&(s.draw)((s.size.1 * u * 2.).ceil() as usize))?));
         }
@@ -78,7 +87,7 @@ impl Bits {
             v.SetCenterPoint(Vector3 { X: size / 2., Y: size / 2., Z: 0. })?;
             let speed = ((side + self.random() - 0.5) * s.wide * u, -s.up * (0.5 + self.random()) * u);
             let turns = if s.turns { 3. + 5. * self.random() } else { 0. };
-            let bit = Bit { v, at: (at.0 + side * reach - size / 2., at.1 - size / 2.), speed, fall: s.fall * u, age: 0., life: s.life * (0.75 + 0.5 * self.random()), turns };
+            let bit = Bit { v, at: (at.0 + side * reach - size / 2., at.1 - size / 2.), speed, fall: s.fall * u, age: 0., life: s.life * if floor.is_some() { 0.92 + 0.16 * self.random() } else { 0.75 + 0.5 * self.random() }, turns, floor: floor.map(|y| y - size / 2. + 3.4 * u * (self.random() - 0.5)), lies: false };
             bit.v.SetOffset(Vector3 { X: bit.at.0, Y: bit.at.1, Z: 0. })?;
             self.all.push(bit);
         }
@@ -89,10 +98,22 @@ impl Bits {
     pub fn step(&mut self, dt: f32) -> Result<bool> {
         for b in &mut self.all {
             b.age += dt;
+            let blown = b.floor.is_some() && b.age > b.life - BLOWN;
+            if b.lies && !blown {
+                continue; // nothing to do
+            }
+            if b.lies {
+                // off to its side, and a little up
+                (b.lies, b.floor, b.fall) = (false, Some(f32::MAX), b.fall * 0.3);
+                b.speed = (b.speed.0.signum() * (0.35 + b.turns / 16.) * b.fall, -0.45 * b.fall);
+            }
             b.speed.1 += b.fall * dt;
             b.at = (b.at.0 + b.speed.0 * dt, b.at.1 + b.speed.1 * dt);
+            if let Some(y) = b.floor.filter(|y| b.at.1 >= *y && b.speed.1 > 0.) {
+                (b.at.1, b.lies) = (y, true);
+            }
             b.v.SetOffset(Vector3 { X: b.at.0, Y: b.at.1, Z: 0. })?;
-            b.v.SetOpacity((2. - 2. * b.age / b.life).clamp(0., 1.))?;
+            b.v.SetOpacity(if b.floor.is_some() { (b.life - b.age) / BLOWN } else { 2. - 2. * b.age / b.life }.clamp(0., 1.))?;
             if b.turns > 0. {
                 b.v.SetRotationAngleInDegrees(b.turns * 60. * b.age)?;
                 b.v.SetScale(Vector3 { X: (b.turns * 2. * b.age).cos().abs().max(0.25), Y: 1., Z: 1. })?;

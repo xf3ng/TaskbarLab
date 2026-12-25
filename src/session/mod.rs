@@ -9,7 +9,7 @@ pub mod guard;
 mod pointer;
 pub mod screens;
 
-use crate::{bar::{self, QUIT, again, here}, config::{self, Config}, follow::Follow, frame, icon, layout::Stage, light, log, native, overlay::Overlay, panel};
+use crate::{bar::{self, QUIT, again, here}, config::{self, Config}, follow::Follow, frame, icon, items::task_view::view::TaskView, layout::Stage, light, log, native, overlay::Overlay, panel, row, shape};
 use crate::canvas::PACE;
 use crate::theme::{HANG, TAIL};
 use crate::sense::{self, Cue, Update, covered, idle, ring};
@@ -29,7 +29,7 @@ use windows::core::*;
 struct Restore;
 impl Drop for Restore {
     fn drop(&mut self) {
-        native::restore();
+        shape::restore();
     }
 }
 
@@ -105,7 +105,7 @@ fn find(mode: &str, screens: &mut Screens) -> Result<Option<native::Layout>> {
         same = if l.is_some() && l == last { same + 1 } else { 0 };
         match l {
             // a side bar has lines between its buttons: standing still is enough there
-            Some(l) if native::in_line(&l.apps) || same >= 1 => return Ok(Some(l)),
+            Some(l) if row::in_line(&l.apps) || same >= 1 => return Ok(Some(l)),
             l => last = l,
         }
         if here().stop.load(Relaxed) || gone() {
@@ -181,8 +181,7 @@ struct Session<'a> {
     tick: Instant,
     looked: Instant,
     checked: Instant,
-    raised: Instant,
-    nobody: Option<Instant>, // the taskbar itself has come to the front
+    task_view: TaskView,
     lamps: Instant,
     fell: Instant,
 }
@@ -194,7 +193,7 @@ impl<'a> Session<'a> {
         let tray = native::hwnd();
         let dpi = unsafe { tray.map_or(1.0, |h| GetDpiForWindow(h) as f32 / 96.0) };
         let scale = native::unit(first.bar, dpi);
-        frame::set_units(scale * native::narrow(first, scale), dpi);
+        frame::set_units(scale * row::narrow(first, scale), dpi);
         log!("turn {turn}: bar {:?}, scale {scale:.2}, display {dpi:.2}, {} buttons", first.bar, first.apps.len());
         let light = light::bar();
         here().light.store(light, Relaxed);
@@ -222,7 +221,7 @@ impl<'a> Session<'a> {
         Ok(Self {
             mode, screens, tray, home: first.bar, scale, dpi, grip: (20.0 * scale) as i32, set, seen, light, news, shown: None, later: None, colors: None, tinted: false, over, follow: Follow::new(), stage, pointer: Pointer::new(),
             ready: false, rested: false, shaped: false, open: true, covering: false, full: false, away: false, sliding: false, resized: None, resets: 0,
-            began: now, tick: now, looked: now, checked: now, raised: now, nobody: None, lamps: now, fell: now,
+            began: now, tick: now, looked: now, checked: now, task_view: TaskView::new(), lamps: now, fell: now,
         })
     }
 
@@ -253,7 +252,7 @@ impl<'a> Session<'a> {
         self.shaped |= self.stage.reach(covers);
         // it is seen again only when it has its own shape
         if covers || !self.shaped && self.stage.trimmed() {
-            native::veil(covers);
+            shape::veil(covers);
         }
         self.decorate()?;
         if self.draw(dt)? {
@@ -295,7 +294,7 @@ impl<'a> Session<'a> {
         }
         if self.resized.is_none() {
             log!("the taskbar changes: {home:?} to {bar:?}, other buttons {narrow}");
-            native::restore();
+            shape::restore();
             if moved && self.ready && !self.full {
                 while self.over.sink(dt.max(0.007))? {
                     next_picture();
@@ -370,7 +369,10 @@ impl<'a> Session<'a> {
                 self.stage.arrive(); // the long bar until ours is there
             }
         }
-        self.show()
+        let began = Instant::now();
+        self.show()?;
+        log!("the new look took {} ms", began.elapsed().as_millis());
+        Ok(())
     }
 
     // ---------------------------------------------------------------- what has been seen
@@ -426,12 +428,7 @@ impl<'a> Session<'a> {
             again();
         }
         let front = here().front.swap(false, Relaxed);
-        if self.nobody.is_some_and(|t| t.elapsed() > Duration::from_millis(50)) {
-            self.nobody = None;
-            if native::itself() {
-                self.over.front(None);
-            }
-        }
+        self.task_view.settle(&mut self.over);
         // without a word from Windows only somebody at the keyboard changes that
         let ms = if idle() > 2000 && self.covering == self.full { 600 } else { 120 };
         if !front && self.looked.elapsed() <= Duration::from_millis(ms) {
@@ -455,9 +452,8 @@ impl<'a> Session<'a> {
         if let (true, Some(id)) = (front, id) {
             self.over.front(Some(id));
         }
-        // a click on Task View takes the light from the app at once. On the way from one app to the other it is only a moment
         if front {
-            self.nobody = native::itself().then(Instant::now);
+            self.task_view.front();
         }
     }
 
@@ -511,9 +507,9 @@ impl<'a> Session<'a> {
             self.over.open(self.stage.slots(), self.stage.radius() as f32, self.stage.unrest())?;
         } else if clip && !self.sliding && self.checked.elapsed() > Duration::from_millis(16) {
             self.checked = Instant::now();
-            if !native::clipped(&self.stage.parts(), self.stage.radius()) {
+            if !shape::clipped(&self.stage.parts(), self.stage.radius()) {
                 self.resets += 1;
-                native::clip_soon(self.stage.parts(), self.stage.radius());
+                shape::clip_soon(self.stage.parts(), self.stage.radius());
             }
         }
         Ok(())
@@ -535,9 +531,9 @@ impl<'a> Session<'a> {
             self.over.fall(self.fell.elapsed().as_secs_f32().min(0.2))?;
         }
         self.fell = Instant::now();
-        if self.lamps.elapsed() > Duration::from_secs(60) {
+        if self.lamps.elapsed() > Duration::from_secs(self.over.pause()) {
             self.lamps = Instant::now();
-            self.over.stir()?;
+            self.over.stir(self.shown.as_ref())?;
         }
         Ok(())
     }
@@ -546,24 +542,15 @@ impl<'a> Session<'a> {
     fn draw(&mut self, dt: f32) -> Result<bool> {
         let mut busy = self.ready && self.over.tick(self.pointer.free(), dt)?;
         busy |= !self.stage.resting() || !self.open || self.sliding || self.pointer.carrying;
-        // the taskbar climbs over ours when Task View or Start comes and goes: that must not be seen
-        if !here().veiled.load(Relaxed) && self.raised.elapsed() > Duration::from_millis(if self.climbs() { 6 } else { 200 }) {
-            self.over.raise();
-            self.raised = Instant::now();
-        }
+        self.task_view.above(&self.over);
         busy |= here().screen.is_none() && panel::step(dt);
         Ok(busy)
-    }
-
-    /// Whether the taskbar may change its place among the windows just now.
-    fn climbs(&self) -> bool {
-        sense::now() - here().climbed.load(Relaxed) < 250
     }
 
     /// Nothing is to be done: a look at the pointer now and then, more often while it moves. Any message ends the wait early.
     fn rest(&self) {
         let since = self.pointer.since.elapsed();
-        let mut left = if self.climbs() || self.pointer.near && since < Duration::from_millis(400) || self.pointer.moving() {
+        let mut left = if self.task_view.climbs() || self.pointer.near && since < Duration::from_millis(400) || self.pointer.moving() {
             8
         } else if self.pointer.on_bar || since < Duration::from_millis(1000) || self.covering != self.full {
             33
@@ -587,7 +574,7 @@ impl<'a> Session<'a> {
     /// Back to the long bar with the system's own look, so that nothing jumps when it takes over again.
     fn leave(&mut self) -> Result<()> {
         let (true, false, Some(f)) = (self.ready && !self.full, here().again.load(Relaxed), &self.shown) else { return Ok(()) };
-        native::veil(false);
+        shape::veil(false);
         self.stage.reach(false);
         self.over.flatten();
         self.stage.aim(f, true);
@@ -606,7 +593,7 @@ impl<'a> Session<'a> {
     }
 }
 
-/// The room a theme needs behind the last app.
+/// The room a theme needs for what hangs there.
 fn tail(c: &Config, bar: RECT) -> i32 {
     let lies = bar.right - bar.left > bar.bottom - bar.top;
     c.theme().filter(|t| t.hangs.is_some()).map_or(0, |_| if lies { TAIL } else { HANG } as i32)

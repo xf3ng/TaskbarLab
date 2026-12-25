@@ -1,7 +1,7 @@
 //! A second, tiny process that only waits for the first one to end. Whatever ends that, also the Task Manager, the taskbar gets its look
-//! and its shape back: while ours covers it the system's own cannot be seen (see `native::veil`), and must not stay that way. A
+//! and its shape back: while ours covers it the system's own cannot be seen (see `shape::veil`), and must not stay that way. A
 //! program that hangs is ended after a while.
-use crate::{menu, native};
+use crate::{menu, shape};
 use std::os::windows::process::CommandExt;
 use std::sync::Once;
 use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
@@ -35,5 +35,5 @@ pub fn run(pid: u32) {
         }
         let _ = CloseHandle(p);
     }
-    native::restore_all();
+    shape::restore_all();
 }

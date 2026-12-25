@@ -1,5 +1,5 @@
 //! Moving a button to another place in the row.
-use super::Icons;
+use super::super::Icons;
 use crate::{canvas::{Look, ends}, state::State};
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::core::*;
@@ -63,12 +63,9 @@ impl Icons {
         let Some(from) = taken(&row, p, (EDGE * look.scale) as i32, wide) else { return Ok(false) };
         let (a, b) = ends(&row[from].1, wide);
         let key = row[from].0.clone();
-        let kids = self.body.Children()?;
-        for i in self.pieces.iter().filter(|i| i.of(&key)) {
-            for v in i.visuals() {
-                kids.Remove(v)?;
-                kids.InsertAtTop(v)?;
-            }
+        if let Some(s) = self.spots.get(&key) {
+            self.body.Children()?.Remove(&s.all)?;
+            self.body.Children()?.InsertAtTop(&s.all)?;
         }
         self.drag = Some(Drag { key, grab: (a + b) as f32 / 2. - if wide { p.x } else { p.y } as f32, row, from, held: true, zoom: 1., lag: LAG * look.scale });
         Ok(true)

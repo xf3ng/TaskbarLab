@@ -33,7 +33,7 @@ pub struct Bar {
     pub busy: Mutex<()>,
     pub round: AtomicI32, // the radius of a piece that rests
     pub inset: AtomicI32, // how much lower than the bar the pieces are, at every side
-    pub tail: AtomicI32,  // the room behind the last app for what a theme hangs there, in logical pixels
+    pub tail: AtomicI32,  // the room for what a theme hangs there, in logical pixels
     pub asked: AtomicU64, // the number of the last shape
     pub done: AtomicU64,  // of the last one Explorer has taken
     pub worker: Once,

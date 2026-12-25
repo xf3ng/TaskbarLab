@@ -2,17 +2,23 @@
 //! thing catches the eye, and the app in front is told apart. The icons stay as they are. A new theme is an entry in `THEMES`.
 //!
 //!   board   what the pictures are drawn on
+//!   gear    what the magnifying glass and the windows of Task View wear
 //!   dress   puts them along the pieces of the bar
 //!   bits    what flies off: snow, sparks, paper
+//!   fire    a string of firecrackers, and what flies when it goes off
 //!   decor   what falls over it, whatever the theme is
 pub mod bits;
 pub mod board;
 pub mod decor;
 pub mod dress;
+pub mod fire;
+pub mod gear;
 
 use crate::{image::Image, settings::words::T};
 use bits::Stuff;
 use board::{Board, Ink, Path, Point, shade};
+use fire::Crackers;
+use gear::{Cards, Glass};
 
 pub struct Theme {
     pub key: &'static str, // in settings.ini
@@ -20,10 +26,12 @@ pub struct Theme {
     pub over: Cover,  // along the upper edge of every piece
     pub under: Cover, // in its glass, below everything
     pub hat: Option<Hat>, // on the Start button
-    pub hangs: Option<fn(usize) -> Image>, // behind the last app, as wide as it is high: `HANG`
-    pub bangs: bool, // what lies on the icons does not fall but goes off
+    pub hangs: Option<fn(usize) -> Image>, // behind the widgets, as wide as it is high: `HANG`
+    pub crackers: Option<Crackers>, // on the icons of the apps that run and are not in front
     pub heap: Option<fn(&Image, f32) -> (Image, usize)>, // on the icons that are not in use: with its thickness, and how much wider than the icon it is at every side
     pub pill: Option<[[f32; 3]; 2]>, // the colour of its mark, on something dark and on something light
+    pub glass: Glass, // the magnifying glass of the search
+    pub cards: Cards, // the windows of Task View
 }
 
 pub struct Hat {
@@ -56,7 +64,7 @@ pub const FREE: f32 = 2.6;
 pub const ABOVE: f32 = 6.;
 /// How big the picture of what hangs is, and the room it takes along the bar.
 pub const HANG: f32 = 42.;
-pub const TAIL: f32 = 22.; // Windows leaves 58 to the tray when the bar is full: this, the strip and the gap have to fit in there
+pub const TAIL: f32 = 22.;
 
 pub static THEMES: [Theme; 2] = [Theme {
     key: "christmas",
@@ -65,9 +73,11 @@ pub static THEMES: [Theme; 2] = [Theme {
     under: Cover { end: |b, p| frost(b, p, true), middle: |b, p| frost(b, p, false), wide: 30., from: 30. },
     hat: Some(Hat { draw: santa_hat, size: 27., at: (-7.6, -16.) }),
     hangs: None,
-    bangs: false,
+    crackers: None,
     heap: Some(heap),
     pill: None,
+    glass: gear::CANDY,
+    cards: gear::TREES,
 }, Theme {
     key: "goat",
     name: T("羊年春节", "羊年春節", "Goat Year"),
@@ -75,9 +85,11 @@ pub static THEMES: [Theme; 2] = [Theme {
     under: Cover { end: |b, p| warm(b, p, true), middle: |b, p| warm(b, p, false), wide: 30., from: 30. },
     hat: None,
     hangs: Some(lantern),
-    bangs: true,
-    heap: Some(crackers),
+    crackers: Some(fire::RED),
+    heap: None,
     pill: Some([[240., 202., 116.], [200., 142., 46.]]),
+    glass: gear::GOLD,
+    cards: gear::PACKETS,
 }];
 
 /// How far inside a piece a place is, at its left end.
@@ -91,7 +103,7 @@ fn inside(p: &Piece, x: f32, y: f32) -> f32 {
 
 // ---------------------------------------------------------------- Christmas
 
-const SNOW: [(f32, [f32; 3]); 3] = [(0., [255.; 3]), (0.55, [246., 250., 255.]), (1., [193., 214., 241.])];
+pub const SNOW: [(f32, [f32; 3]); 3] = [(0., [255.; 3]), (0.55, [246., 250., 255.]), (1., [193., 214., 241.])];
 
 /// Snow along the upper edge: high near the ends, thin between them. The window of the app in front comes down through it. Away from
 /// the ends it is heaped up and hardly comes down: just below the edge the colours of the bar are read (`frame::colors`).
@@ -254,50 +266,14 @@ fn lantern(n: usize) -> Image {
     b.image()
 }
 
-/// A short string of firecrackers at the upper left corner of an icon: at the right one there can be a badge.
-fn crackers(i: &Image, _: f32) -> (Image, usize) {
-    // what the taskbar shows of an icon is 24 units
-    let (n, k) = (i.size, i.size as f32 / 24.);
-    let more = (5. * k).ceil() as usize;
-    let size = (n + 2 * more) as i32;
-    let mut b = Board::new(size, size, k, (more as f32 / k, more as f32 / k));
-    // the corner of the icon itself, which can be round
-    let solid = |x: usize, y: usize| i.px[(y * n + x) * 4 + 3] > 120;
-    let corner = (0..n * n).filter(|p| solid(p % n, p / n)).map(|p| (p % n + p / n, p % n, p / n)).min();
-    let Some((_, x, y)) = corner else { return (b.image(), more) };
-    let (x, y) = ((x as f32 / k + 0.6).min(7.), (y as f32 / k + 0.4).min(7.));
-    b.line(&Path::new(&format!("M{x} {y}L{x} {}", y + 12.4)), 0.8, |_, _| ([150., 20., 26.], 1.));
-    // to both sides in turn, the upper ones over the lower
-    for i in (0..6).rev() {
-        let (lean, down, side) = if i % 2 == 0 { (34f32, 3.4 + i as f32 * 1.6, -1.7) } else { (-34., 3.4 + i as f32 * 1.6, 1.7) };
-        let (sin, cos) = lean.to_radians().sin_cos();
-        let (cx, cy) = (x + side, y + down);
-        let path = |s: &str| Path::new(s).map(|(u, v)| (cx + u * cos - v * sin, cy + u * sin + v * cos));
-        let across = |u: f32, v: f32| ((u - cx) * cos + (v - cy) * sin + 1.05) / 2.1;
-        b.line(&path("M-1 -2.3L1 -2.3L1 2.3L-1 2.3z"), 0.8, |_, _| ([70., 6., 12.], 0.35));
-        b.fill(&path("M-1.05 -2.4L1.05 -2.4L1.05 2.4L-1.05 2.4z"), |u, v| (shade(&[(0., [255., 110., 88.]), (0.4, [226., 40., 40.]), (1., [150., 14., 26.])], across(u, v)), 1.));
-        for at in [-2.4, 1.65] {
-            b.fill(&path(&format!("M-1.1 {at}L1.1 {at}L1.1 {}L-1.1 {}z", at + 0.75, at + 0.75)), |u, v| (shade(&GOLD, across(u, v)), 1.));
-        }
-    }
-    // the fuse, and the knot
-    b.line(&Path::new("M0 0C-1.6 -.6 -1.4 -2.4 -3 -2.6").map(|(u, v)| (x + u, y + v)), 0.7, |_, _| ([206., 164., 104.], 1.));
-    b.oval((x, y + 0.6), (1.7, 1.2), |u, v| (shade(&GOLD, (u - x + v - y + 1.6) / 4.6), 1.));
-    (b.image(), more)
-}
+pub static GILT: Stuff = Stuff { key: "gilt", draw: |n| leaf(n, false), size: (2.6, 4.2), wide: 40., up: 34., fall: 90., life: 1.1, turns: true };
 
-pub static SPARK: Stuff = Stuff { key: "spark", draw: spark, size: (1.8, 3.6), wide: 78., up: 40., fall: 130., life: 0.45, turns: false };
-pub static SCRAP: Stuff = Stuff { key: "scrap", draw: scrap, size: (2.2, 3.4), wide: 34., up: 30., fall: 120., life: 0.95, turns: true };
-pub static FLASH: Stuff = Stuff { key: "flash", draw: flash, size: (26., 30.), wide: 0., up: 0., fall: 0., life: 0.24, turns: false };
-
-fn spark(n: usize) -> Image {
-    let mut b = Board::new(n as i32, n as i32, n as f32 / 2., (1., 1.));
-    let all = b.everywhere();
-    b.lay(all, |x, y| { let d = x.hypot(y); (shade(&[(0., [255., 252., 226.]), (0.4, [255., 208., 96.]), (1., [255., 138., 40.])], d), ((1. - d) * 2.).clamp(0., 1.)) });
+/// Snow on the lantern, in the same picture.
+pub fn cap(n: usize) -> Image {
+    let mut b = Board::new(n as i32, n as i32, n as f32 / HANG, (HANG / 2., 22.));
+    b.fill(&Path::new("M-9.4 -3.4C-9 -6 -7 -8 -5 -8.6C-5.4 -11 -3 -11.8 0 -11.8C3 -11.8 5.4 -11 5 -8.6C7 -8 9 -6 9.4 -3.4C8.4 -2 7.4 -4.4 6 -4.2C4.8 -2.6 3.4 -5.4 1.8 -5.2C0.6 -3.4 -1 -5.6 -2.6 -5C-4 -2.8 -5.2 -4.8 -6.6 -4C-7.6 -2.4 -8.8 -2.4 -9.4 -3.4z"), |_, y| (shade(&SNOW, (y + 11.8) / 10.), 1.));
     b.image()
 }
-
-pub static GILT: Stuff = Stuff { key: "gilt", draw: |n| leaf(n, false), size: (2.6, 4.2), wide: 40., up: 34., fall: 90., life: 1.1, turns: true };
 
 /// The light of what hangs, for a moment much brighter: as large as that, around its middle.
 pub fn glow(n: usize) -> Image {
@@ -306,24 +282,6 @@ pub fn glow(n: usize) -> Image {
     b.lay(all, |x, y| {
         let d = x.hypot(y * 1.1) / 21.;
         (shade(&[(0., [255., 250., 222.]), (0.35, [255., 206., 110.]), (1., [255., 132., 44.])], d), (0.92 * (1. - d).max(0.).powf(1.5)).min(1.))
-    });
-    b.image()
-}
-
-fn scrap(n: usize) -> Image {
-    let mut b = Board::new(n as i32, n as i32, n as f32 / 10., (5., 5.));
-    b.fill(&Path::new("M-4 -2.4L3.2 -3.4L4.2 1.8L-2.8 3.2z"), |x, _| (shade(&[(0., [255., 92., 78.]), (1., [196., 22., 34.])], (x + 4.) / 8.), 1.));
-    b.image()
-}
-
-fn flash(n: usize) -> Image {
-    let mut b = Board::new(n as i32, n as i32, n as f32 / 2., (1., 1.));
-    let all = b.everywhere();
-    b.lay(all, |x, y| {
-        // four long rays and a glow
-        let d = x.hypot(y);
-        let ray = (1. - x.abs() * y.abs() * 60.).max(0.) * (1. - d).max(0.);
-        (shade(&[(0., [255., 253., 236.]), (0.5, [255., 214., 110.]), (1., [255., 150., 50.])], d), (ray + 1.3 * (1. - d * 1.8).max(0.).powi(2)).min(1.))
     });
     b.image()
 }
@@ -352,7 +310,7 @@ fn dot(n: usize, light: bool) -> Image {
 }
 
 /// A flake with six arms.
-fn star(n: usize, light: bool) -> Image {
+pub fn star(n: usize, light: bool) -> Image {
     let mut b = Board::new(n as i32, n as i32, n as f32 / 15.6, (7.8, 7.8));
     let mut text = String::new();
     for a in (0..6).map(|a| (a as f32 * 60.).to_radians()) {
@@ -424,7 +382,7 @@ mod tests {
 
     #[test]
     fn every_picture_shows_something_and_ends_before_its_edge() {
-        let all = [santa_hat(80), lantern(84), star(24, true), petal(24, true), leaf(24, false), dot(24, true), crumb(24), scrap(24)];
+        let all = [santa_hat(80), lantern(84), star(24, true), petal(24, true), leaf(24, false), dot(24, true), crumb(24), fire::RED.kinds[0](24), fire::RED.kinds[1](24), (fire::RED.knot)(24)];
         for (k, i) in all.iter().enumerate() {
             let a = |x: usize, y: usize| i.px[(y * i.size + x) * 4 + 3];
             assert!(i.px.chunks(4).filter(|p| p[3] > 60).count() * 8 > i.size * i.size, "{k}");

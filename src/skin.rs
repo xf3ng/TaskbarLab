@@ -16,7 +16,7 @@ pub struct Skin {
     kind: Kind,
     light: bool, // what lies on it is dark
     paper: bool, // the windows of programs are light
-    low: bool,   // it is lower than the bar: a capsule of milk always is, and every piece
+    pub low: bool, // it is lower than the bar: a capsule of milk always is, and every piece
 }
 
 /// How a tab is made: it begins as a piece of the window and has to stand out from the bar.

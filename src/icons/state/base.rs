@@ -5,7 +5,7 @@
 //! have a colour in any case.
 //!
 //! These are shapes only. What they are made of is up to the material of the taskbar, see `skin`.
-use super::motion::Beat;
+use super::super::icon::motion::Beat;
 use crate::canvas::{Canvas, Look, color};
 use crate::config::MERGED;
 use crate::{bar::here, frame, state::{Mark, TONES, Tone}};

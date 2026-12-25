@@ -5,10 +5,11 @@
 //! icons and badges are drawn here, and the system's own row below is never seen while ours is there. Nothing changes hands
 //! when something moves, so nothing can flash or show a seam.
 use crate::canvas::{Canvas, Look, PACE, Sheet, soft};
-use crate::{bar::here, config::{Config, MILK}, desktop::Behind, frame::{self, Colors}, icons::{Icons, Landing}, light, native, sense, state::State, taskbar::{Strip, layout::{APPS, INSET, behind}}, theme::{decor::Decor, dress::Dress}};
+use crate::{bar::here, config::{Config, MILK}, desktop::Behind, frame::{self, Colors}, icons::{Icons, Landing}, items::widgets::{Sky, sky}, light, native, sense, state::State, taskbar::{Strip, layout::{INSET, hook}}, theme::{decor::Decor, dress::{Air, Dress, dark}}};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 use windows_numerics::Vector3;
@@ -25,6 +26,7 @@ pub struct Overlay {
     icons: Icons,
     decor: Option<(Decor, (usize, i32, i32, bool))>, // what falls, and what it was made for
     dress: Option<Dress>, // of the theme
+    sky: Sky, // as the widgets have told it last
     look: Look,
     cover: (f32, f32), // how much of `skin` and `body` is seen, and the goal
     leave: Option<f32>, // 0..1 on the way off the screen
@@ -70,7 +72,7 @@ impl Overlay {
             body.SetOpacity(0.)?;
             let strip = Strip::new(&cv, &root, &skin)?;
             let icons = Icons::new(&cv, &body)?;
-            Ok(Self { sheet, cv, root, skin, body, strip, icons, decor: None, dress: None, look: Look::default(), cover: (0., 0.), leave: None, room: 0, shown: false, pressed: false, click: false })
+            Ok(Self { sheet, cv, root, skin, body, strip, icons, decor: None, dress: None, sky: Sky::default(), look: Look::default(), cover: (0., 0.), leave: None, room: 0, shown: false, pressed: false, click: false })
         }
     }
 
@@ -243,13 +245,13 @@ impl Overlay {
             self.strip.tint.Children()?.InsertAtTop(&d.under)?;
             self.dress = Some(d);
         }
+        self.weather(Some(f))?;
         if let Some(d) = &mut self.dress {
             let top = if round { (INSET * scale).round() } else { 0. };
-            let room = behind(f, scale).0;
-            d.hang(f.spans()[APPS].filter(|_| room > 0.).map(|r| if w > h { ((r.right - f.bar.left) as f32 + 11. * scale, top) } else { (w as f32 / 2., (r.bottom - f.bar.top) as f32 + 2. * scale) }));
+            d.hang(hook(f, scale).map(|(_, a, n)| if w > h { (a - f.bar.left as f32 + n / 2., top) } else { (w as f32 / 2., a - f.bar.top as f32 + 2. * scale) }));
         }
 
-        let want = (config.falling, w, h, self.look.lit);
+        let want = (self.look.config.falling, w, h, self.look.lit);
         if let Some((d, _)) = self.decor.take_if(|d| fall.is_none() || d.1 != want) {
             self.root.Children()?.Remove(&d.root)?;
         }
@@ -268,9 +270,36 @@ impl Overlay {
         }
     }
 
-    /// What hangs there swings a little, now and then.
-    pub fn stir(&self) -> Result<()> {
+    /// How often what hangs there swings by itself, seconds.
+    pub fn pause(&self) -> u64 {
+        self.air().pause
+    }
+
+    fn air(&self) -> Air {
+        let t = unsafe { GetLocalTime() };
+        let (far, pause) = match self.sky {
+            Sky::Calm | Sky::Snow => (8., 60),
+            Sky::Windy => (12., 20),
+            Sky::Storm => (19., 8),
+        };
+        Air { far, pause, snow: self.sky == Sky::Snow, night: dark(t.wHour as f32 + t.wMinute as f32 / 60., t.wMonth as u32) }
+    }
+
+    /// It does so now. `f`: what is on the taskbar, for the weather.
+    pub fn stir(&mut self, f: Option<&State>) -> Result<()> {
+        self.weather(f)?;
+        if self.shown {
+            self.icons.stir(self.air().far * 0.8);
+        }
         self.dress.as_ref().filter(|_| self.shown).map_or(Ok(()), |d| d.stir())
+    }
+
+    fn weather(&mut self, f: Option<&State>) -> Result<()> {
+        if let Some(s) = f.and_then(|f| f.widgets.iter().find_map(|w| sky(&w.name))) {
+            self.sky = s;
+        }
+        let air = self.air();
+        self.dress.as_mut().map_or(Ok(()), |d| d.air(air))
     }
 
     // ---------------------------------------------------------------- moving

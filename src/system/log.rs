@@ -1,7 +1,7 @@
 //! What happened and when, in taskbar-lab.log next to the program: starts and ends with their reason, changes of the
 //! taskbar, errors, and where it crashed. Never titles of windows, names of files or anything else about what the user does.
 //! The file stays below 256 KB; the one before it is kept as taskbar-lab.old.log.
-use crate::native;
+use crate::shape;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -88,7 +88,7 @@ unsafe extern "system" fn crashed(e: *const EXCEPTION_POINTERS) -> i32 {
 
 /// Never comes back.
 fn recover() -> ! {
-    native::restore_all();
+    shape::restore_all();
     let n = CRASHES.load(Relaxed) + 1;
     // asked to end it stays ended, whatever happens on the way out
     if n <= 3 && !crate::bar::QUIT.load(Relaxed) {

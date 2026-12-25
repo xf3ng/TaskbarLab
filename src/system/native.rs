@@ -1,5 +1,5 @@
-//! Reads the native taskbar through UI Automation and trims its empty parts with a window region.
-use crate::bar::{self, here};
+//! The native taskbar: its window, its buttons through UI Automation, and where it stands.
+use crate::{bar::here, items, tray};
 use std::sync::atomic::Ordering::Relaxed;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -206,9 +206,9 @@ impl Reader {
                     continue;
                 }
                 match b.id.as_str() {
-                    "WidgetsButton" => out.widgets.push(b),
+                    items::WIDGETS => out.widgets.push(b),
                     "SystemTrayIcon" | "NotifyItemIcon" => out.tray.push(b),
-                    "StartButton" | "SearchButton" | "TaskViewButton" => out.apps.push(b),
+                    "StartButton" | items::SEARCH | items::TASK_VIEW => out.apps.push(b),
                     id if id.starts_with("Appid: ") => out.apps.push(b),
                     _ => out.other.push(b),
                 }
@@ -224,7 +224,7 @@ impl Reader {
             out.apps.extend::<Vec<Button>>(close);
             out.apps.sort_by_key(|b| ends(&b.rect).0);
         }
-        apart(&mut out.tray, out.bar.right - out.bar.left > out.bar.bottom - out.bar.top);
+        tray::apart(&mut out.tray, out.bar.right - out.bar.left > out.bar.bottom - out.bar.top);
         trim_start(&mut out.apps, out.bar.right - out.bar.left > out.bar.bottom - out.bar.top);
         // while its own menu is open the taskbar can report no buttons at all: that is never a layout to follow
         if !out.apps.iter().any(|b| b.id == "StartButton") || (out.tray.is_empty() && here().screen.is_none()) {
@@ -250,194 +250,6 @@ fn trim_start(apps: &mut [Button], wide: bool) {
     }
 }
 
-/// Puts them in the order in which they stand. After an icon was dragged in the tray it can be told to reach to the end of the bar: none
-/// goes further than to the next one.
-fn apart(b: &mut [Button], wide: bool) {
-    b.sort_by_key(|b| if wide { b.rect.left } else { b.rect.top });
-    for i in 1..b.len() {
-        let next = b[i].rect;
-        let r = &mut b[i - 1].rect;
-        if wide && next.left > r.left { r.right = r.right.min(next.left) } else if !wide && next.top > r.top { r.bottom = r.bottom.min(next.top) }
-    }
-}
-
-/// The buttons stand side by side. While they slide, some are reported at their old place and some at the new one.
-pub fn in_line(b: &[Button]) -> bool {
-    b.windows(2).all(|w| (w[1].rect.left - w[0].rect.right).abs().min((w[1].rect.top - w[0].rect.bottom).abs()) <= 3)
-}
-
-/// How far the last button stays away from the tray on a full bar.
-const ROOM: f32 = 58.;
-
-/// The final places of a row that has just gained or lost buttons, worked out ahead of the system's own animation:
-/// side by side, from the same start as `old`, or around the middle of the bar as long as that leaves some room to the tray. When it does
-/// not, Windows pushes the whole row back from there. `unit`: pixels to a logical one.
-pub fn arranged(mut l: Layout, old: &Layout, unit: f32) -> Layout {
-    let wide = l.bar.right - l.bar.left >= l.bar.bottom - l.bar.top;
-    let ends = |r: &RECT| if wide { (r.left, r.right) } else { (r.top, r.bottom) };
-    let (Some(was), (from, to)) = (union(&old.apps), ends(&l.bar)) else { return l };
-    let (a, b) = ends(&was);
-    let total: i32 = l.apps.iter().map(|b| { let (a, z) = ends(&b.rect); z - a }).sum();
-    let limit = |l: &Layout| union(&l.tray).map_or(to, |t| ends(&t).0 - (ROOM * unit) as i32);
-    let middle = |total: i32| (from + to - total) / 2;
-    let centered = ((a + b) - (from + to)).abs() <= 8;
-    let pushed = a < middle(b - a) && (b - limit(old)).abs() as f32 <= 5. * unit;
-    let mut at = if centered || pushed { middle(total).min(limit(&l) - total) } else { a };
-    for b in &mut l.apps {
-        let (a, z) = ends(&b.rect);
-        if wide { (b.rect.left, b.rect.right) = (at, at + z - a) } else { (b.rect.top, b.rect.bottom) = (at, at + z - a) }
-        at += z - a;
-    }
-    l
-}
-
-fn region(parts: &[RECT], radius: i32) -> HRGN {
-    unsafe {
-        let all = CreateRectRgn(0, 0, 0, 0);
-        for r in parts {
-            // a region has no soft edges: it ends a pixel earlier, below the smooth edge the overlay draws where a piece rests
-            let i = if radius > 0 && radius == here().round.load(Relaxed) { 1 } else { 0 };
-            let one = CreateRoundRectRgn(r.left + i, r.top + i, r.right + 1 - i, r.bottom + 1 - i, (radius - i) * 2, (radius - i) * 2);
-            CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
-            let _ = DeleteObject(one.into());
-        }
-        all
-    }
-}
-
-/// What is left of the taskbar: `parts`, and while it is hidden the line that brings it back.
-fn shape(parts: &[RECT], radius: i32) -> HRGN {
-    let all = region(parts, radius);
-    if here().away.load(Relaxed) {
-        let (r, m) = (rest(bar_rect()), screen());
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let (x, y) = if w >= h { (0, if r.top <= m.top { h - LINE } else { 0 }) } else { (if r.left <= m.left { w - LINE } else { 0 }, 0) };
-        unsafe {
-            let line = if w >= h { CreateRectRgn(0, y, w, y + LINE) } else { CreateRectRgn(x, 0, x + LINE, h) };
-            CombineRgn(Some(all), Some(all), Some(line), RGN_OR);
-            let _ = DeleteObject(line.into());
-        }
-    }
-    all
-}
-
-/// Cuts the taskbar down to `parts`. The system owns the region afterwards.
-pub fn clip(parts: &[RECT], radius: i32) -> bool {
-    hwnd().is_some_and(|b| unsafe { SetWindowRgn(b, Some(shape(parts, radius)), true) != 0 })
-}
-
-/// The same without waiting: Explorer has to agree, and that takes long while it is busy with a window that opens. Only
-/// the latest shape counts. Gives it a number.
-pub fn clip_soon(parts: Vec<RECT>, radius: i32) -> u64 {
-    let b = here();
-    let n = b.asked.fetch_add(1, Relaxed) + 1;
-    b.worker.call_once(|| {
-        bar::spawn(move || loop {
-            let mut w = b.wanted.lock().unwrap();
-            while w.is_none() {
-                w = b.call.wait(w).unwrap();
-            }
-            let (n, parts, radius) = w.take().unwrap();
-            let _busy = b.busy.lock();
-            drop(w);
-            clip(&parts, radius);
-            b.done.store(n, Relaxed);
-        });
-    });
-    *b.wanted.lock().unwrap() = Some((n, parts, radius));
-    b.call.notify_one();
-    n
-}
-
-/// The number of the shape the taskbar has now.
-pub fn clipped_to() -> u64 {
-    here().done.load(Relaxed)
-}
-
-/// Makes a taskbar invisible, or lets it be seen again. It keeps its place, its clicks and its picture (`frame`); only the screen
-/// does not show it.
-fn see_through(b: HWND, on: bool) -> bool {
-    unsafe {
-        let style = GetWindowLongW(b, GWL_EXSTYLE);
-        let layer = WS_EX_LAYERED.0 as i32;
-        if on {
-            SetWindowLongW(b, GWL_EXSTYLE, style | layer);
-            // without a trace of it the clicks would go through as well
-            SetLayeredWindowAttributes(b, COLORREF(0), 1, LWA_ALPHA).is_ok()
-        } else {
-            if style & layer != 0 {
-                let _ = SetLayeredWindowAttributes(b, COLORREF(0), 255, LWA_ALPHA);
-                SetWindowLongW(b, GWL_EXSTYLE, style & !layer);
-            }
-            true
-        }
-    }
-}
-
-/// While ours shows everything the system's own taskbar is not to be seen: Windows puts it above ours for Task View, Start and more,
-/// and whichever is on top then makes no difference. Explorer may take that back, so it is looked after.
-pub fn veil(on: bool) {
-    let b = here();
-    let was = b.veiled.load(Relaxed);
-    if !on && !was {
-        return;
-    }
-    let Some(h) = hwnd() else { return };
-    if on && was && unsafe { GetWindowLongW(h, GWL_EXSTYLE) } & WS_EX_LAYERED.0 as i32 != 0 {
-        return;
-    }
-    b.veiled.store(on, Relaxed);
-    if !see_through(h, on) {
-        log!("ERROR the taskbar cannot be made invisible");
-    }
-    if !on {
-        // its colours can be seen again
-        b.still.store(crate::sense::now() + 40, Relaxed);
-        crate::sense::ring(&[crate::sense::Cue::Colors]);
-    }
-}
-
-/// Whether the taskbar still has the shape `clip` gave it: Explorer sets a region of its own.
-pub fn clipped(parts: &[RECT], radius: i32) -> bool {
-    let Some(bar) = hwnd() else { return false };
-    unsafe {
-        let (want, now) = (shape(parts, radius), CreateRectRgn(0, 0, 0, 0));
-        let same = GetWindowRgn(bar, now) != RGN_ERROR && EqualRgn(want, now).as_bool();
-        let _ = DeleteObject(want.into());
-        let _ = DeleteObject(now.into());
-        same
-    }
-}
-
-/// Gives the taskbar its full shape back: Windows 11 itself keeps a region the size of the whole bar on it.
-pub fn restore() -> bool {
-    // nothing that was asked for before may come after it. A crash does not wait
-    if let Ok(mut w) = here().wanted.try_lock() {
-        *w = None;
-    }
-    for _ in 0..40 {
-        if here().busy.try_lock().is_ok() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    hwnd().is_some_and(whole)
-}
-
-/// The same for every taskbar there is, without waiting for anything.
-pub fn restore_all() -> bool {
-    let main = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok_and(whole);
-    others().into_iter().fold(main, |ok, o| whole(o.0) && ok)
-}
-
-fn whole(b: HWND) -> bool {
-    see_through(b, false);
-    unsafe {
-        let mut r = RECT::default();
-        GetWindowRect(b, &mut r).is_ok() && SetWindowRgn(b, Some(CreateRectRgn(0, 0, r.right - r.left, r.bottom - r.top)), true) != 0
-    }
-}
-
 pub fn bar_rect() -> RECT {
     let mut r = RECT::default();
     if let Some(b) = hwnd() {
@@ -450,14 +262,6 @@ pub fn bar_rect() -> RECT {
 pub fn unit(bar: RECT, dpi: f32) -> f32 {
     let (w, h) = (bar.right - bar.left, bar.bottom - bar.top);
     if w > h && h > 0 { h as f32 / 48. } else { dpi }
-}
-
-/// How wide the app buttons are compared with the usual 44, never more than 1: buttons with labels are longer.
-pub fn narrow(l: &Layout, unit: f32) -> f32 {
-    let wide = l.bar.right - l.bar.left > l.bar.bottom - l.bar.top;
-    let mut w: Vec<i32> = l.apps.iter().filter(|b| b.id.starts_with("Appid: ")).map(|b| if wide { b.rect.right - b.rect.left } else { b.rect.bottom - b.rect.top }).collect();
-    w.sort();
-    w.get(w.len() / 2).map_or(1., |w| (*w as f32 / (44. * unit)).clamp(0.5, 1.))
 }
 
 /// On a taskbar of any screen.
@@ -504,6 +308,12 @@ pub fn held() -> bool {
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
 }
 
+/// Whether it is held on the taskbar: something there may be on its way to another place.
+pub fn gripped() -> bool {
+    let mut p = POINT::default();
+    held() && unsafe { GetCursorPos(&mut p) }.is_ok() && on_bar(p)
+}
+
 /// What kind of window is in front.
 pub fn front_class() -> String {
     let mut class = [0u16; 64];
@@ -524,10 +334,6 @@ pub fn edge() -> (bool, bool) {
     let side = r.right - r.left < r.bottom - r.top;
     (side, if side { r.left <= m.left } else { r.top <= m.top })
 }
-
-/// What is left of a taskbar that has hidden itself. The line keeps its whole length then: touching it anywhere brings the
-/// taskbar back.
-const LINE: i32 = 2;
 
 /// Where a taskbar now at `r` stands when it is out. It hides across the edge of the screen it is on.
 pub fn rest(r: RECT) -> RECT {
@@ -576,14 +382,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_icon_in_the_tray_ends_where_the_next_begins() {
-        let b = |left, right| Button { id: "NotifyItemIcon".into(), name: String::new(), rect: RECT { left, top: 0, right, bottom: 72 } };
-        let mut row = [b(57, 760), b(201, 249), b(105, 153), b(153, 201)];
-        apart(&mut row, true);
-        assert_eq!(row.map(|b| (b.rect.left, b.rect.right)), [(57, 105), (105, 153), (153, 201), (201, 249)]);
-    }
-
-    #[test]
     fn a_start_button_at_the_edge_counts_as_wide_as_the_others() {
         let b = |id: &str, left, right| Button { id: id.into(), name: String::new(), rect: RECT { left, top: 0, right, bottom: 72 } };
         let mut row = [b("StartButton", 0, 83), b("TaskViewButton", 82, 148), b("Appid: x", 148, 214)];
@@ -594,18 +392,4 @@ mod tests {
         assert_eq!(middle[0].rect.left, 751, "as it is in the middle of the bar");
     }
 
-    #[test]
-    fn a_row_is_worked_out_as_windows_puts_it() {
-        // 150 %: `n` buttons of 66 from `start`, a tray that begins at 2097
-        let row = |start: i32, n: i32| {
-            let b = |left, right| Button { id: "Appid: x".into(), name: String::new(), rect: RECT { left, top: 1368, right, bottom: 1440 } };
-            Layout { bar: RECT { left: 0, top: 1368, right: 2560, bottom: 1440 }, apps: (0..n).map(|k| b(start + k * 66, start + (k + 1) * 66)).collect(), tray: vec![b(2097, 2560)], ..Default::default() }
-        };
-        let start = |old: Layout, n: i32| arranged(row(0, n), &old, 1.5).apps[0].rect.left;
-        assert_eq!((start(row(950, 10), 11), start(row(950, 10), 9)), (917, 983), "there is room: around the middle");
-        // 22 of them are in the middle and end at 2006; one more has no room to the right, and is pushed to the left by all its width
-        assert_eq!(start(row(554, 22), 23), 2010 - 23 * 66);
-        assert_eq!((start(row(492, 23), 24), start(row(492, 23), 22)), (2010 - 24 * 66, 554), "and back");
-        assert_eq!(start(row(12, 10), 11), 12, "from the start of the bar");
-    }
 }

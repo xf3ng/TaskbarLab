@@ -3,7 +3,7 @@
 //! window of the app in front comes down through it, wherever that slides to.
 use super::board::Board;
 use super::bits::Bits;
-use super::{ABOVE, Cover, GILT, SPARK, HANG, Piece, Theme};
+use super::{ABOVE, Cover, GILT, HANG, Piece, Theme, fire::SPARK};
 use crate::canvas::{Canvas, Look, PACE, soft, step};
 use crate::taskbar::layout::{INSET, ROUND};
 use windows::Foundation::TimeSpan;
@@ -67,16 +67,34 @@ impl Layer {
     }
 }
 
+/// What goes on around it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Air {
+    pub far: f32,    // how far what hangs there swings by itself, degrees
+    pub pause: u64,  // and how often, seconds
+    pub snow: bool,  // some lies on it
+    pub night: bool, // its light is on
+}
+
+/// Whether it is dark outside at this hour (18.5 = half past six) of this month, about, on the northern half of the earth.
+pub fn dark(hour: f32, month: u32) -> bool {
+    let summer = ((month as f32 - 6.5) / 12. * std::f32::consts::TAU).cos();
+    hour >= 18.3 + 1.1 * summer || hour < 6.3 - 1.1 * summer
+}
+
+const NIGHT: f32 = 0.5; // how bright its light is then, as a share of what a click gives
+
 const LAMP: f32 = 22.; // the middle of what hangs, from where it is fixed
 
-/// What hangs behind the last app.
+/// What hangs there, behind the widgets.
 struct Hanging {
     v: SpriteVisual,
     n: f32,
     at: Option<(f32, f32)>,
     to: Option<(f32, f32)>,
     seen: f32,
-    glow: SpriteVisual, // on it, dark but for a moment
+    glow: SpriteVisual, // on it: at night, and brighter for a moment
+    cap: SpriteVisual, // snow on it
     bits: Bits,
     over: bool, // the pointer is on it
 }
@@ -89,6 +107,7 @@ pub struct Dress {
     above: f32,
     k: f32,
     pub made: Made,
+    air: Option<Air>,
     at: Vec<RECT>,
     seen: f32,
     goal: f32,
@@ -118,11 +137,13 @@ impl Dress {
             let glow = cv.picture(&v.cast()?, &cv.upload(&super::glow(n as usize))?, n)?;
             glow.SetOffset(Vector3 { X: 0., Y: LAMP * k - n / 2., Z: 0. })?;
             glow.SetOpacity(0.)?;
-            Ok(Hanging { v, n, at: None, to: None, seen: 0., glow, bits: Bits::new(cv, &over)?, over: false })
+            let cap = cv.picture(&v.cast()?, &cv.upload(&super::cap(n as usize * 2))?, n)?;
+            cap.SetOpacity(0.)?;
+            Ok(Hanging { v, n, at: None, to: None, seen: 0., glow, cap, bits: Bits::new(cv, &over)?, over: false })
         }).transpose()?;
         over.SetOpacity(0.)?;
         under.SetOpacity(0.)?;
-        Ok(Self { over, under, layers, hanging, above: (ABOVE * k).round(), k, made, at: vec![], seen: 0., goal: 1. })
+        Ok(Self { over, under, layers, hanging, above: (ABOVE * k).round(), k, made, air: None, at: vec![], seen: 0., goal: 1. })
     }
 
     /// Where the thing that hangs is fixed, None = there is no room for it.
@@ -187,10 +208,28 @@ impl Dress {
         if on && click { self.knock() } else if came { self.swing(5., 2.4) } else { Ok(()) }
     }
 
+    /// How bright its light is by itself.
+    fn base(&self) -> f32 {
+        if self.air.is_some_and(|a| a.night) { NIGHT } else { 0. }
+    }
+
+    /// Something else goes on around it: its light comes or goes slowly, and so does the snow.
+    pub fn air(&mut self, now: Air) -> Result<()> {
+        let was = self.air.replace(now);
+        let Some(h) = self.hanging.as_ref().filter(|_| was != Some(now)) else { return Ok(()) };
+        for (v, to) in [(&h.glow, self.base()), (&h.cap, now.snow as u8 as f32)] {
+            let a = self.over.Compositor()?.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(1., to)?; // from what it is
+            a.SetDuration(TimeSpan { Duration: 25_000_000 })?;
+            v.StartAnimation(h!("Opacity"), &a)?;
+        }
+        Ok(())
+    }
+
     /// Somebody pulls at it: it jerks, swings far, and its light flares up.
     pub fn knock(&mut self) -> Result<()> {
         self.swing(17., 3.6)?;
-        let k = self.k;
+        let (k, base) = (self.k, self.base());
         let Some(h) = &mut self.hanging else { return Ok(()) };
         let c = self.over.Compositor()?;
         let a = c.CreateVector3KeyFrameAnimation()?;
@@ -200,7 +239,7 @@ impl Dress {
         a.SetDuration(TimeSpan { Duration: 5_200_000 })?;
         h.v.StartAnimation(h!("Scale"), &a)?;
         let a = c.CreateScalarKeyFrameAnimation()?;
-        for (t, v) in [(0., 0.), (0.06, 1.), (0.22, 0.8), (0.32, 0.95), (0.6, 0.4), (1., 0.)] {
+        for (t, v) in [(0., base), (0.06, 1.), (0.22, 0.8), (0.32, 0.95), (0.6, base.max(0.4)), (1., base)] {
             a.InsertKeyFrame(t, v)?;
         }
         a.SetDuration(TimeSpan { Duration: 15_000_000 })?;
@@ -212,9 +251,18 @@ impl Dress {
         Ok(())
     }
 
-    /// What hangs swings a little, as if there was a wind.
+    /// What hangs swings as far as the wind goes, and at night its light flickers up with it.
     pub fn stir(&self) -> Result<()> {
-        self.swing(8., 4.2)
+        let (far, base) = (self.air.map_or(8., |a| a.far), self.base());
+        if let Some(h) = self.hanging.as_ref().filter(|_| base > 0.) {
+            let a = self.over.Compositor()?.CreateScalarKeyFrameAnimation()?;
+            for (t, v) in [(0., base), (0.3, base * 1.5), (0.45, base * 1.2), (0.6, base * 1.45), (1., base)] {
+                a.InsertKeyFrame(t, v)?;
+            }
+            a.SetDuration(TimeSpan { Duration: 45_000_000 })?;
+            h.glow.StartAnimation(h!("Opacity"), &a)?;
+        }
+        self.swing(far, 3.6 + far * 0.1)
     }
 
     /// So many degrees at first, and to rest after so many seconds. Windows does that by itself: nothing here has to stay awake for it.
@@ -227,5 +275,15 @@ impl Dress {
         }
         a.SetDuration(TimeSpan { Duration: (seconds * 1e7) as i64 })?;
         h.v.StartAnimation(h!("RotationAngleInDegrees"), &a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_gets_dark_early_in_winter_and_late_in_summer() {
+        assert!(dark(17.5, 12) && !dark(17.5, 6) && dark(20., 6) && dark(2., 6) && dark(7., 12) && !dark(7., 6) && !dark(12., 1));
     }
 }

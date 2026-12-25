@@ -19,6 +19,7 @@ mod system;
 mod canvas;
 mod icons;
 mod image;
+mod items;
 mod overlay;
 mod skin;
 mod taskbar;
@@ -28,9 +29,10 @@ mod settings;
 // what brings all of it together
 mod session;
 
-use icons::{follow, picture as icon};
+use icons::{hand::follow, icon::picture as icon};
+use items::{search, shown};
 use settings::{config, menu, panel};
-use system::{bar, desktop, frame, light, listen, log, mouse, native, sense, state, window};
+use system::{badge, bar, desktop, frame, light, listen, log, mouse, native, row, sense, shape, state, tray, window};
 use taskbar::layout;
 
 use bar::QUIT;
@@ -65,7 +67,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if mode == "restore" {
-        println!("restored: {}", native::restore_all());
+        println!("restored: {}", shape::restore_all());
         return Ok(());
     }
     if mode == "stop" {

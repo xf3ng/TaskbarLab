@@ -1,6 +1,6 @@
 //! What is on the taskbar right now, as one table. `sense` fills it in, everything that draws reads it and does not know
 //! where any of it comes from.
-use crate::{image::Image, native::{Button, union}};
+use crate::{image::Image, items::search::Found, native::{Button, union}};
 use windows::Win32::Foundation::RECT;
 
 /// Places along a button where its colour is known.
@@ -47,7 +47,7 @@ pub struct State {
     pub apps: Vec<App>,
     pub widgets: Vec<Button>,
     pub tray: Vec<Button>,
-    pub search: Option<Side>, // what is in the search box, when it is more than an icon
+    pub search: Found, // what is in the search box, when it is more than an icon
     pub sides: Option<[Option<Side>; 2]>, // the widgets and the tray, when they are wanted for glass
 }
 

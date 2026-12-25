@@ -1,5 +1,8 @@
 //! Original app icons as premultiplied BGRA pixels, and the two pictures the 2.5D effect needs.
 use crate::image::Image;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Shell::*;
@@ -48,7 +51,7 @@ fn square(px: &[u8], w: usize, h: usize) -> Image {
 }
 
 /// Average over the covered source pixels.
-fn resize(i: &Image, n: usize) -> Image {
+pub fn resize(i: &Image, n: usize) -> Image {
     let mut px = vec![0u8; n * n * 4];
     let span = |k: usize| (k * i.size / n, (((k + 1) * i.size).div_ceil(n)).min(i.size));
     for y in 0..n {
@@ -72,36 +75,24 @@ fn resize(i: &Image, n: usize) -> Image {
     Image { size: n, px }
 }
 
-/// The three system buttons have no shell icon: drawn from simple shapes.
-fn system(id: &str) -> Option<Image> {
+/// How far a place is inside a rectangle (left, top, right, bottom) with round corners.
+pub fn rounded(x: f32, y: f32, [l, t, r, b]: [f32; 4], round: f32) -> f32 {
+    let (dx, dy) = ((l + round - x).max(x - r + round).max(0.0), (t + round - y).max(y - b + round).max(0.0));
+    round - (dx * dx + dy * dy).sqrt() + 0.5
+}
+
+pub fn mix(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
+    std::array::from_fn(|c| a[c] + (b[c] - a[c]) * k)
+}
+
+/// A picture from simple shapes, 256 wide: how much of each covers a place, and its colour, from the back to the front.
+pub fn drawn<const N: usize>(shapes: impl Fn(f32, f32) -> [(f32, [f32; 3]); N]) -> Image {
     let n = 256usize;
-    let rr = |x: f32, y: f32, l: f32, t: f32, r: f32, b: f32, rad: f32| {
-        let (dx, dy) = ((l + rad - x).max(x - r + rad).max(0.0), (t + rad - y).max(y - b + rad).max(0.0));
-        rad - (dx * dx + dy * dy).sqrt() + 0.5
-    };
-    let pick = |x: f32, y: f32| -> Vec<(f32, [f32; 3])> {
-        let k = (x + y) / 512.0;
-        let mix = |a: [f32; 3], b: [f32; 3]| [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
-        match id {
-            "StartButton" => [(16., 16.), (134., 16.), (16., 134.), (134., 134.)].iter().map(|&(l, t)| (rr(x, y, l, t, l + 106., t + 106., 10.), mix([92., 200., 255.], [10., 102., 208.]))).collect(),
-            "TaskViewButton" => vec![(rr(x, y, 84., 30., 240., 176., 24.), [124., 136., 153.]), (rr(x, y, 16., 80., 180., 230., 24.), mix([255.; 3], [196., 206., 222.]))],
-            "SearchButton" => {
-                let d = ((x - 108.).powi(2) + (y - 108.).powi(2)).sqrt();
-                let t = ((x + y - 330.) / 2.).clamp(0., 60.);
-                let h = ((x - 165. - t).powi(2) + (y - 165. - t).powi(2)).sqrt();
-                vec![(18. - h, [93., 106., 126.]), (84.5 - d, [110., 124., 145.]), (56.5 - d, [200., 232., 255.])]
-            }
-            _ => vec![],
-        }
-    };
-    if pick(0., 0.).is_empty() {
-        return None;
-    }
     let mut px = vec![0u8; n * n * 4];
     for y in 0..n {
         for x in 0..n {
             let mut o = [0f32; 4];
-            for (cov, c) in pick(x as f32 + 0.5, y as f32 + 0.5) {
+            for (cov, c) in shapes(x as f32 + 0.5, y as f32 + 0.5) {
                 let a = cov.clamp(0., 1.);
                 for (i, v) in [c[2], c[1], c[0], 255.].into_iter().enumerate() {
                     o[i] = v * a + o[i] * (1. - a);
@@ -112,7 +103,12 @@ fn system(id: &str) -> Option<Image> {
             }
         }
     }
-    Some(Image { size: n, px })
+    Image { size: n, px }
+}
+
+/// Start has no icon that could be asked for.
+fn system(id: &str) -> Option<Image> {
+    (id == "StartButton").then(|| drawn(|x, y| [(16., 16.), (134., 16.), (16., 134.), (134., 134.)].map(|(l, t)| (rounded(x, y, [l, t, l + 106., t + 106.], 10.), mix([92., 200., 255.], [10., 102., 208.], (x + y) / 512.)))))
 }
 
 /// A browser keeps an icon per profile, with the profile's badge on it.
@@ -126,12 +122,22 @@ fn profile(app: &str) -> Option<Image> {
 
 /// The icon of a taskbar button by its automation id, `n` pixels wide, and how much of its real size it has (see `even`).
 pub fn load(id: &str, n: usize) -> Option<(Image, f32)> {
-    let i = find(id, n);
+    // Windows takes 30 ms for each: with another theme they are the same
+    let i = HAD.lock().unwrap().get(&(id.to_string(), n)).filter(|h| h.0.elapsed() < STALE).map(|h| h.1.clone());
+    let i = i.or_else(|| {
+        let i = find(id, n)?;
+        HAD.lock().unwrap().insert((id.into(), n), (Instant::now(), i.clone()));
+        Some(i)
+    });
     if i.is_none() {
         MISSING.lock().unwrap().insert(id.to_string());
     }
     i
 }
+
+type Had = HashMap<(String, usize), (Instant, (Image, f32))>;
+static HAD: LazyLock<Mutex<Had>> = LazyLock::new(Default::default);
+pub const STALE: Duration = Duration::from_secs(3600); // a program can get another icon with its next version
 
 /// Apps without an icon in the Start menu.
 static MISSING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
@@ -150,7 +156,9 @@ pub fn from_file(id: &str, path: &str, small: &Image, n: usize) -> Option<(Image
     }
     MISSING.lock().unwrap().remove(id);
     let (i, share) = even(&full, n);
-    Some((pad(&i), share))
+    let i = (pad(&i), share);
+    HAD.lock().unwrap().insert((id.into(), n), (Instant::now(), i.clone()));
+    Some(i)
 }
 
 /// Whether two icons are the same, whatever their sizes are.

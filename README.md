@@ -26,8 +26,8 @@ There are two halves: the **taskbar** is the ground, and the **icons** stand on 
   - Liquid glass shows the wallpaper, bent and lit at the edges. The text and signs of the widgets and the tray are those of Windows, in black or white depending on the wallpaper
   - Frosted glass keeps only the colours of the wallpaper. Widgets, apps and tray lie in a capsule each. Text follows the light or dark mode of Windows and can be read over any wallpaper
 - **Festive themes**
-  - Christmas: snow along the upper edge, frost in the glass, a hat on the Start button. Snow lies on the icons of apps that are not in use. It shakes under the pointer, falls off when the app is opened, and gathers again later
-  - Goat Year (Lunar New Year): a fine line of gold that ends in clouds, warm glass, and a lantern that sways now and then and lights up when you click it. Firecrackers hang on the icons of apps that are not in use and go off, without a sound, when the app is opened
+  - Christmas: snow along the upper edge, frost in the glass, a hat on the Start button. Snow lies on the icons of apps that are not in use. It shakes under the pointer, falls off when the app is opened, and gathers again later. Task View is three firs under the snow, whose lights blink under the pointer
+  - Goat Year (Lunar New Year): a fine line of gold that ends in clouds, warm glass, and a lantern beside the widgets that is lit after dark, sways as the weather there has it, and flares up when you click it. A string of firecrackers, another one for every app, hangs on the icons of apps that run but are not in front. It sways with the wind and the pointer, its fuse burns while the pointer rests on it, and when you switch to the app it goes off from below, one by one and without a sound, and leaves scraps of paper at the foot of the icon for a moment
 - **Falling**: snowflakes, or petals and leaf gold
 
 ### Icons
@@ -37,6 +37,7 @@ There are two halves: the **taskbar** is the ground, and the **icons** stand on 
   ![Icons: flat, with thickness, jumping under the pointer, giving way when pressed](docs/icons.en.svg)
 
 - **Motion**: icons jump under the pointer and give way when pressed. Pace and height need no setting: they follow the pointer. Move slowly and an icon jumps all the way, rush past and it stays still
+- **Search and Task View**: a magnifying glass goes with the pointer along the text of the search box and makes it larger; the windows of Task View fan out under the pointer and lie side by side while it is open
 - **Drag to snap**: pull an icon from the taskbar to a side or a corner of the screen, and its window snaps there. An app that is not running is started and put there. Drop it on the taskbar or press Esc to cancel. Windows that run as administrator cannot be moved
 - **App state: Native / Merged**
   - Native: the marks of Windows as they are
@@ -126,13 +127,14 @@ The defaults are in `settings.ini` next to the program. `session.ini` holds what
 |---|---|
 | The bar: layout, glass, what lies on it | `taskbar/` |
 | The icons: pictures, motion, state, snow and firecrackers | `icons/` |
+| What Windows itself puts there: search, Task View, widgets | `items/` |
 | Themes and what falls | `theme/` |
-| Reading the native taskbar, light and dark, logs | `system/` |
+| Reading the native taskbar, one file for each thing on it: `row.rs`, `badge.rs`, `tray.rs`; cutting and restoring it: `shape.rs` | `system/` |
 | The settings window, the tray menu, languages (`words.rs`) | `settings/` |
 | The main loop, the pointer, other screens, the guard | `session/` |
 | The window and the drawing tools | `overlay.rs`, `canvas.rs`, `skin.rs` |
 
-**A new theme** is an entry in `THEMES` in `src/theme/mod.rs`. **A new language** is another field of `T` in `src/settings/words.rs`; the compiler then shows every text that is missing. The drawings on this page are made by `node tools/pictures.js docs`.
+**A new theme** is an entry in `THEMES` in `src/theme/mod.rs`; what the magnifying glass and the windows of Task View wear is in `src/theme/gear.rs`. **A new language** is another field of `T` in `src/settings/words.rs`; the compiler then shows every text that is missing. The drawings on this page are made by `node tools/pictures.js docs`.
 
 ## Graphics load
 

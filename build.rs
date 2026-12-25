@@ -2,11 +2,11 @@
 //! both linkers take it as it is.
 use std::path::PathBuf;
 
-#[path = "src/icons/logo.rs"]
+#[path = "src/icons/icon/logo.rs"]
 mod logo;
 
 fn main() {
-    println!("cargo:rerun-if-changed=src/icons/logo.rs");
+    println!("cargo:rerun-if-changed=src/icons/icon/logo.rs");
     println!("cargo:rerun-if-changed=build.rs");
     let mut out = vec![];
     entry(&mut out, 0, 0, 0, &[]); // how such a file begins

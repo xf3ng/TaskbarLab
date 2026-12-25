@@ -109,7 +109,7 @@ struct Capsule {
 
 /// The same capsules at the same places, whether the bar is long or in pieces. Below them there is a band on the long bar and nothing
 /// between pieces: the taskbar itself reaches to the edge of the screen there, so that a click at the very edge still finds it, but it is
-/// not seen (`native::veil`). So from one layout to the other nothing changes but the band, which fades.
+/// not seen (`shape::veil`). So from one layout to the other nothing changes but the band, which fades.
 pub struct Milk {
     cv: Canvas,
     pub root: ContainerVisual,

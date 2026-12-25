@@ -1,7 +1,7 @@
 //! Finds out what is on the taskbar and fills in the table (`state`). It does not keep looking: Windows tells when
 //! something changes, one of the two threads here looks then, follows until all is still, and goes back to sleep. A slow
 //! look now and then is there for what nobody tells.
-use crate::{bar::{self, here}, desktop::Behind, frame::{self, Colors}, state::State, native::{self, Layout}};
+use crate::{bar::{self, here}, desktop::Behind, frame::{self, Colors}, badge, native::{self, Layout}, row, shown::{self, Known, Shown}, state::State};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
@@ -88,14 +88,19 @@ pub fn settings_changed() {
 /// Tells of every change where Windows keeps the settings of the taskbar and its accent colour.
 pub fn watch_settings() {
     use windows::Win32::System::Registry::*;
-    for (path, colors) in [(w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"), false), (w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"), true)] {
-        let path = path.0 as usize;
+    for (path, colors) in [(shown::TASK_VIEW, false), (shown::SEARCH, false), (w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"), true)] {
+        let (path, search) = (path.0 as usize, path == shown::SEARCH);
         std::thread::spawn(move || unsafe {
             let mut key = HKEY::default();
             if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(path as _), None, KEY_NOTIFY, &mut key).is_err() {
                 return log!("ERROR the settings of the taskbar cannot be watched");
             }
+            let mut last = Shown::read();
             while RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_LAST_SET, None, false).is_ok() {
+                // much else is kept beside the search box
+                if std::mem::replace(&mut last, Shown::read()) == last && search {
+                    continue;
+                }
                 for b in bar::all() {
                     if colors {
                         b.theme.store(true, Relaxed);
@@ -338,6 +343,10 @@ pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool)
     let mut refused = None::<Instant>; // never wait for long: a wrong picture must not stay
     let (mut first, mut given) = (true, false);
     let mut began = Instant::now(); // the last look
+    // which buttons Windows is set to show, how they look, and since when ours are ahead of it: those it had until then
+    let (mut set, mut looks, mut ahead) = (Shown::read(), Known::default(), None::<(Instant, Layout)>);
+    let mut weather = 0u64; // what the widgets have shown when their place was last asked for
+    let mut slid = None::<Instant>; // when buttons last came or went: the others slide then
     let (mut checked, mut wrong) = (0u64, 0); // when the row was compared once more after a change, and how often in a row it was another one
     while here().turn.load(Relaxed) == turn {
         if !std::mem::take(&mut first) {
@@ -349,8 +358,14 @@ pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool)
                 sleep(&CUES, now() - 400, if idle() > 60_000 { 15_000 } else if here().glass.load(Relaxed) { if here().screen.is_none() { 1000 } else { minute().min(5000) } } else { 5000 }.min(check)); // an icon in the tray may change without a word, and there is the clock
             } else {
                 // Explorer has to draw and to answer for every look. While something is dragged it needs its time for that
-                let ms = if native::held() { 350 } else if row < 900 { 25 } else { 80 };
-                std::thread::sleep(Duration::from_millis(ms.max(2 * took)));
+                // for that long, but no longer than it lasts: a click is no drag, and what it brings is waited for
+                let until = Instant::now() + Duration::from_millis(350);
+                while native::gripped() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                // just after a word of a change it is not left alone for long: the icons would stand still meanwhile
+                let (ms, rest) = if row < 900 { (25, took) } else { (80, 2 * took) };
+                std::thread::sleep(Duration::from_millis(ms.max(rest)));
             }
         }
         began = Instant::now();
@@ -360,7 +375,7 @@ pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool)
             signs = Some(Instant::now());
             if let Some((p, icons, r)) = reader.main_tray().ok().and_then(|(h, r, icons)| Some((frame::picture(h, r)?, icons, r))) {
                 let new = p.signs(&icons, r);
-                let mut old = frame::SIGNS.lock().unwrap();
+                let mut old = badge::SIGNS.lock().unwrap();
                 if *old != new {
                     *old = new;
                     seen = 0;
@@ -375,10 +390,13 @@ pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool)
         if rung > CHECK && now() - rung > checked && !native::held() && !layout.apps.is_empty() {
             checked = now(); // also when it cannot be read: it rings again when it comes back
             if let Ok(l) = reader.read() {
-                let same = l.apps.len() == layout.apps.len() && l.apps.iter().zip(&layout.apps).all(|(a, b)| a.id == b.id && (a.rect.left - b.rect.left).abs() <= 3 && (a.rect.top - b.rect.top).abs() <= 3);
+                let same = row::ids(&l) == row::ids(&layout) && row::near(&l, &layout) && row::sides(&l, &layout);
                 wrong = if same { 0 } else { wrong + 1 };
                 if !same && wrong <= 3 {
-                    log!("the buttons are not where they were thought to be: read again");
+                    log!("the buttons are not where they were thought to be: {}", if row::ids(&l) != row::ids(&layout) { "another order" } else if !row::near(&l, &layout) { "other places" } else { "beside them" });
+                    if row::in_line(&l.apps) {
+                        (layout, seen) = (l, 0); // at once: a click goes to what is really there
+                    }
                     ring(&[Cue::Row]);
                 }
             }
@@ -386,17 +404,30 @@ pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool)
         let bar = native::bar_rect();
         let Some(p) = frame::native(bar).filter(|_| native::at_rest()) else { continue };
         let h = p.hash_in(&parts(&layout, bar, scale));
-        // what is trimmed off is not in the picture: after the row may have changed, and now and then, it is asked for anyway
+        // Windows makes the widgets narrow when it gets crowded, and wide again: then they show something else, and their place is asked for
+        let news = p.hash_in(&native::union(&layout.widgets).map(|r| RECT { left: r.left - bar.left, top: r.top - bar.top, right: r.right - bar.left, bottom: r.bottom - bar.top }).into_iter().collect::<Vec<_>>());
+        let news = Some(news).filter(|n| *n != weather);
+        // the picture tells of nearly every change, and costs little. What is trimmed off is not in it: after the row may have changed, and
+        // now and then, it is asked for anyway
+        let pause = Duration::from_millis(if here().inset.load(Relaxed) > 0 { 150 } else { 400 });
         let row = since(&[Cue::Row]) < 1200 || now() - here().long.load(Relaxed) < 4000;
-        let ask = layout.apps.is_empty() || row && read.elapsed() > Duration::from_millis(150) || read.elapsed() > Duration::from_secs(60) && idle() < 60_000;
-        if h == seen && !ask {
+        let ask = layout.apps.is_empty() || news.is_some() && read.elapsed() > Duration::from_millis(700) || row && read.elapsed() > pause && (pause.as_millis() < 400 || since(&[Cue::Row]) > 200) || read.elapsed() > Duration::from_secs(60) && idle() < 60_000;
+        // one of its own buttons was switched on or off: ours go to their new places at once
+        let told = if row { Shown::read() } else { set };
+        let was = std::mem::replace(&mut set, told);
+        let next = looks.switched(&layout, was, set, here().screen.is_none(), scale);
+        if h == seen && !ask && next.is_none() {
             continue;
         }
         if h != seen {
             busy = Some(Instant::now());
         }
         let mut early = false;
-        if ask || row || p.moving(&layout) {
+        if let Some(l) = next {
+            ahead = Some((Instant::now(), std::mem::replace(&mut layout, l)));
+            (slid, refused, early) = (Some(Instant::now()), None, true);
+            (before, same) = (vec![], 0);
+        } else if ask || row || p.moving(&layout) {
             read = Instant::now();
             let Ok(mut l) = reader.read() else {
                 std::thread::sleep(Duration::from_millis(200)); // its own menu is open, or it is on the move
@@ -404,26 +435,38 @@ pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool)
                 busy = Some(Instant::now());
                 continue;
             };
-            let ids = |l: &Layout| l.apps.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
+            // Windows has not got there yet, and in a second it will not
+            if ahead.as_ref().is_some_and(|(t, old)| t.elapsed() < Duration::from_millis(1000) && row::alike(&l, old) && !row::alike(&l, &layout)) {
+                busy = Some(Instant::now());
+                continue;
+            }
+            (ahead, weather) = (None, news.unwrap_or(weather));
             let places: Vec<_> = l.apps.iter().map(|b| b.rect).collect();
-            if !layout.apps.is_empty() && ids(&l) != ids(&layout) && native::in_line(&layout.apps) {
+            let other = row::ids(&l) != row::ids(&layout);
+            if !row::alike(&l, &layout) {
+                slid = Some(Instant::now());
+            } else if other && slid.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) && !row::in_line(&l.apps) {
+                // they only overtake each other on their way
+                busy = Some(Instant::now());
+                continue;
+            }
+            if !layout.apps.is_empty() && other && row::in_line(&layout.apps) {
                 // buttons came or went: go to the final places at once, the system is still sliding there
-                l = native::arranged(l, &layout, scale);
+                l = row::arranged(l, &layout, scale);
                 (before, same) = (vec![], 0);
                 early = true;
             } else if !layout.apps.is_empty() {
-                let near = |a: &RECT, b: &RECT| [a.left - b.left, a.top - b.top, a.right - b.right, a.bottom - b.bottom].iter().all(|d| d.abs() <= 3);
                 same = if places == before { same + 1 } else { 0 };
                 // what is trimmed off is black in the picture, and so a button there seems to be on its way for ever: what is read again
                 // and again the same is true, whatever the picture says
                 let sure = same >= 3 && !native::held();
-                if (native::narrow(&l, scale) * scale - frame::app()).abs() > 0.1 * scale {
+                if (row::narrow(&l, scale) * scale - frame::app()).abs() > 0.1 * scale {
                     here().narrow.store(true, Relaxed);
                     wake();
                 }
-                if l.apps.iter().zip(&layout.apps).all(|(a, b)| near(&a.rect, &b.rect)) {
+                if row::near(&l, &layout) {
                     l.apps.iter_mut().zip(&layout.apps).for_each(|(a, b)| a.rect = b.rect);
-                } else if (places != before || (native::in_line(&layout.apps) && !native::in_line(&l.apps)) || p.moving(&l)) && !sure && refused.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(2) {
+                } else if (places != before || (row::in_line(&layout.apps) && !row::in_line(&l.apps)) || p.moving(&l)) && !sure && refused.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(2) {
                     // still on the way: other places count once they are read twice the same
                     before = places;
                     busy = Some(Instant::now());
@@ -439,14 +482,16 @@ pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool)
         let long = !settled && uneasy.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2);
         if settled {
             uneasy = None;
+            looks.learn(&layout, set);
         }
         if early || !settled && !long {
             s.keep(&last);
             busy = Some(Instant::now());
+            seen = 0; // what was kept is looked up once more, also when nothing changes from here on
         } else if long && !std::mem::replace(&mut given, true) {
             log!("the taskbar does not come to rest: shown as it is");
         }
-        let names = |s: &State| s.apps.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        let names = |s: &State| s.buttons().chain(&s.widgets).map(|a| a.name.clone()).collect::<Vec<_>>();
         if !s.same(&last) || names(&s) != names(&last) {
             last = s.clone();
             if tx.send(Update::State(s)).is_err() {

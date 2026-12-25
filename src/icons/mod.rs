@@ -1,37 +1,30 @@
-//! The row of app icons:
+//! The row of app icons. What there is on every button, from the back to the front:
 //!
-//!   picture  where an icon comes from, and what it is made into
-//!   piece    how it looks: its thickness, its turn
-//!   motion   how it moves under the pointer and to another place
-//!   base     what it stands on and what that says about its app
-//!   tab      the piece of a window that holds the icon of the app in front
-//!   peek     the same for the app under the pointer, and one more behind it when it has more than one window
-//!   heap     what a theme lays on the icons that are not in use
-//!   search   the search box, which is a well and no icon
-//!   order    moving a button by hand
-//!   hand     pulling an icon out, to where its window is to be
-//!   follow   which button a window belongs to
+//!   state   what says how its app is: the highlight and the pill it stands on, the piece of its window
+//!   icon    the icon: where its picture comes from, its thickness, how it moves
+//!   wears   what a theme puts on it: snow, firecrackers, the hat on Start
+//!   badge   the messages of its app, always above all of that
+//!
+//! and what is done with it:
+//!
+//!   hand    moving it, pulling it out, which window belongs to it
+//!
+//! What Windows itself puts between them, the search and Task View, is none of them: `items`.
 //!
 //! Every visual lives as long as what it stands for: a new state of the taskbar moves and recolours it, it is not built again.
-pub mod base;
-pub mod follow;
-mod hand;
-mod heap;
-mod logo;
-pub mod motion;
-mod order;
-mod peek;
-pub mod picture;
-pub mod piece;
-mod search;
-mod tab;
+mod badge;
+pub mod hand;
+pub mod icon;
+mod state;
+mod wears;
 
 use crate::canvas::{Canvas, Look};
-use crate::{config::MERGED, desktop::Behind, frame, icon, image::{Image, hash}, sense::{self, Cue}, state::{App, Mark, State}};
-use crate::theme::{CRUMB, FLASH, SCRAP, SPARK, bits::Bits};
-use base::{Base, Signs};
-use motion::{Beat, Hand, Motion};
-use piece::{DEPTH, Piece, stack};
+use crate::{config::MERGED, desktop::Behind, frame, image::Image, items::{self, Items}, state::{Mark, State}};
+use crate::theme::{CRUMB, bits::Bits, fire::{EMBER, FLASHES, SCRAP, SMOKE, SPARK}};
+use hand::{order, pulled};
+use icon::{motion::{Beat, Hand, Motion}, picture, piece::{DEPTH, Piece, stack}};
+use state::{base::Base, peek, tab};
+use wears::{crackers, heap};
 use crate::system::window::Zone;
 use std::collections::HashMap;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -42,22 +35,37 @@ use windows::core::*;
 
 const ICON: f32 = 30.; // a little more than the system's 24: a thickness needs room to show
 
-/// The front of an icon, its side, and what a theme lays on it, with how much larger that is.
-type Brushes = (CompositionSurfaceBrush, CompositionSurfaceBrush, Option<(CompositionSurfaceBrush, f32)>);
+/// The front of an icon, its side, what a theme lays on it, with how much larger that is, and the corner something can hang on.
+type Brushes = (CompositionSurfaceBrush, CompositionSurfaceBrush, Option<(CompositionSurfaceBrush, f32)>, (f32, f32));
+
+/// What is on one button. The order is made here once and for all: a new icon comes to lie over the old one, but never over its badge.
+#[derive(Clone)]
+struct Spot {
+    all: ContainerVisual,
+    below: ContainerVisual, // the icon and what it wears
+    above: ContainerVisual, // its badge, the hat
+}
+
+/// The button a piece belongs to.
+fn home(key: &str) -> &str {
+    if key == "hat" { "StartButton" } else { key.strip_suffix(" badge").unwrap_or(key) }
+}
 
 pub struct Icons {
     cv: Canvas,
     plates: ContainerVisual, // what they stand on
     tab: tab::Tab,
     peek: peek::Peek, // below it
-    search: search::Search,
+    items: Items, // of Windows itself
     body: ContainerVisual,
+    spots: HashMap<String, Spot>, // of the buttons
     pieces: Vec<Piece>,
     pictures: HashMap<String, Option<Brushes>>,
+    shelf: HashMap<(usize, bool), (Instant, HashMap<String, Option<Brushes>>)>, // those of the looks it had before
     bits: Bits, // what flies off them
     fence: RECT, // the piece of the bar they are on
     opened: Option<(String, Instant)>, // the last app that had no window and has one
-    bangs: Vec<(f32, (f32, f32))>, // that are still to come: in how many seconds, and where
+    parts: Option<(usize, f32, crackers::Parts)>, // of the firecrackers: for which theme and size
     banged: bool,
     tried: HashMap<String, (u32, Instant)>, // how often a file was looked for, for an app without a picture
     shares: HashMap<String, f32>, // how much of its real size every icon has
@@ -72,7 +80,7 @@ pub struct Icons {
     tapped: Option<(String, Instant)>, // the app it was last held on
     drag: Option<order::Drag>,
     began: Instant, // at first every app is new
-    hand: Option<hand::Hand>,
+    hand: Option<pulled::Hand>,
 }
 
 /// Whether the icons have a thickness.
@@ -83,7 +91,7 @@ fn solid(look: &Look) -> bool {
 /// The front of an icon. The light on it belongs to its thickness: a flat one is as the program has made it, or it would be paler than that
 /// of Windows.
 fn front(i: &Image, look: &Look) -> Image {
-    if solid(look) { icon::face(i) } else { i.clone() }
+    if solid(look) { picture::face(i) } else { i.clone() }
 }
 
 /// An app whose window is to come to a place: which one, where, on which screen, and what to say when it is there.
@@ -98,7 +106,7 @@ impl Icons {
     pub fn new(cv: &Canvas, body: &ContainerVisual) -> Result<Self> {
         let plates = cv.group(body)?; // below the icons to come
         Ok(Self {
-            cv: cv.clone(), tab: tab::Tab::new(cv, &plates)?, peek: peek::Peek::new(cv, &plates)?, search: search::Search::new(cv, &plates)?, plates, body: body.clone(), pieces: vec![], pictures: HashMap::new(), bits: Bits::new(cv, body)?, fence: RECT::default(), opened: None, bangs: vec![], banged: false, tried: HashMap::new(), shares: HashMap::new(), badges: HashMap::new(),
+            cv: cv.clone(), tab: tab::Tab::new(cv, &plates)?, peek: peek::Peek::new(cv, &plates)?, items: Items::new(cv, &plates)?, plates, body: body.clone(), spots: HashMap::new(), pieces: vec![], pictures: HashMap::new(), shelf: HashMap::new(), bits: Bits::new(cv, body)?, fence: RECT::default(), opened: None, parts: None, banged: false, tried: HashMap::new(), shares: HashMap::new(), badges: HashMap::new(),
             glow: (0., 0.), pills: Default::default(), accent: [0., 120., 212.], front: None, fore: None, pace: (None, 0.), pressed: false, tapped: None, began: Instant::now(), drag: None, hand: None,
         })
     }
@@ -124,45 +132,18 @@ impl Icons {
         self.pieces.is_empty()
     }
 
-    /// The picture of an app with its side. For one without any its program file is looked for, as long as it runs.
-    fn picture(&mut self, id: &str, n: usize, look: &Look, small: Option<&Image>, f: &State) -> Option<Brushes> {
-        let known = self.pictures.get(id).map(|p| p.is_some());
-        let again = small.filter(|_| known == Some(false) && self.tried.get(id).is_none_or(|t| t.0 < 6 && t.1.elapsed() > Duration::from_secs(1)));
-        if known.is_none() || again.is_some() {
-            let found = match again {
-                Some(small) => {
-                    let t = self.tried.entry(id.into()).or_insert((0, Instant::now()));
-                    *t = (t.0 + 1, Instant::now());
-                    let apps: Vec<_> = f.buttons().cloned().collect();
-                    crate::window::file(id, &apps).and_then(|p| icon::from_file(id, &p, small, n))
-                }
-                None => icon::load(id, n).or_else(|| {
-                    sense::ring(&[Cue::Row]); // the one the taskbar shows is wanted now
-                    None
-                }),
-            };
-            if again.is_some() && found.is_none() {
-                return None;
-            }
-            let (loaded, share) = found.unzip();
-            self.shares.insert(id.into(), share.unwrap_or(1.));
-            let made = loaded.and_then(|i| {
-                let up = |i: &Image| self.cv.upload(i).map_err(|e| log!("ERROR picture of an icon: {e}")).ok();
-                Some((up(&front(&i, look))?, up(&icon::side(&i))?, self.heap(&i, look)))
-            });
-            self.pictures.insert(id.into(), made);
+    fn stack(&self, to: &ContainerVisual, face: &Image, n: usize, step: f32, s: f32) -> Result<Vec<(SpriteVisual, f32)>> {
+        stack(&self.cv, to, &self.cv.upload(face)?, &self.cv.upload(&picture::side(face))?, n, step, s)
+    }
+
+    fn spot(&mut self, id: &str) -> Result<Spot> {
+        if let Some(s) = self.spots.get(id) {
+            return Ok(s.clone());
         }
-        self.pictures[id].clone()
-    }
-
-    /// What the theme lays on an icon.
-    fn heap(&self, i: &Image, look: &Look) -> Option<(CompositionSurfaceBrush, f32)> {
-        let (h, more) = (look.config.theme()?.heap?)(i, i.size as f32 * 0.155);
-        Some((self.cv.upload(&h).ok()?, (i.size + 2 * more) as f32 / i.size as f32))
-    }
-
-    fn stack(&self, face: &Image, n: usize, step: f32, s: f32) -> Result<Vec<(SpriteVisual, f32)>> {
-        stack(&self.cv, &self.body, &self.cv.upload(face)?, &self.cv.upload(&icon::side(face))?, n, step, s)
+        let all = self.cv.group(&self.body)?;
+        let s = Spot { below: self.cv.group(&all)?, above: self.cv.group(&all)?, all };
+        self.spots.insert(id.into(), s.clone());
+        Ok(s)
     }
 
     fn find(&self, key: &str) -> Option<usize> {
@@ -172,7 +153,11 @@ impl Icons {
     /// Another light or theme, or other settings: what was made for the old ones goes.
     pub fn restyle(&mut self, old: &Look, look: &Look) -> Result<()> {
         if look.config.theme != old.config.theme || solid(look) != solid(old) {
-            self.pictures.clear();
+            let of = |l: &Look| (l.config.theme, solid(l));
+            let mut had = std::mem::take(&mut self.pictures);
+            had.retain(|_, p| p.is_some());
+            self.shelf.insert(of(old), (Instant::now(), had));
+            self.pictures = self.shelf.remove(&of(look)).filter(|s| s.0.elapsed() < picture::STALE).map(|s| s.1).unwrap_or_default();
             self.tried.clear();
             self.badges.clear();
         }
@@ -201,29 +186,32 @@ impl Icons {
         // how a new one rises: all of them at the very beginning, one by one later
         let rising = |k: usize| if first { (0., rise, 0.16 + wait(k)) } else { (rise, rise, 0.) };
 
-        self.search.show(f.apps.iter().find(|b| frame::is_box(b)).map(|b| b.rect), f.search.as_ref(), look, behind)?;
+        self.items.show(f, look, behind, first, self.glow)?;
         for (k, b) in f.apps.iter().enumerate() {
             let (x, y) = middle(&b.rect);
-            if frame::is_box(b) {
+            if items::is_item(b) {
                 continue; // that is no icon
             }
             there.push(b.id.clone());
             let at = self.find(&b.id);
-            let made = self.picture(&b.id, s as usize * 2, look, b.native.as_ref(), f);
-            // for an app without an icon of its own the picture the taskbar shows has to do
+            // for an app without an icon of its own the picture on the taskbar has to do
             let native = b.native.as_ref();
-            let face = made.as_ref().map_or_else(|| native.map_or(0, hash), |_| 1 + 2 * config.theme as u64 + solid(look) as u64);
+            let made = self.picture(&b.id, s as usize * 2, look, native, f);
+            let style = 1 + 2 * config.theme as u64 + solid(look) as u64;
             // a native picture is taken anew all the time and never quite the same: the first good one stays
-            let same = at.is_some_and(|i| { let old = self.pieces[i].face; old == face || made.is_none() && old > 100 });
+            let face = if made.is_some() { style } else if native.is_some() { style + 1000 } else { 0 };
+            let same = at.is_some_and(|i| self.pieces[i].face == face || made.is_none() && native.is_none());
             if let (Some(i), true) = (at, same) {
                 let p = &mut self.pieces[i];
                 p.area = b.rect;
                 p.motion.go((x, y));
             } else {
                 let heap = match (&made, native) { (Some(m), _) => m.2.clone(), (None, Some(i)) => self.heap(i, look), _ => None };
+                let corner = match (&made, native) { (Some(m), _) => m.3, (None, Some(i)) => crackers::corner(i), _ => (-0.4, -0.4) };
+                let to = self.spot(&b.id)?.below;
                 let (layers, size, plain) = match (made, native) {
-                    (Some((face, side, _)), _) => { let n = s + icon::PAD as f32; (stack(&self.cv, &self.body, &face, &side, DEPTH, s * 0.026, n)?, n, plain / self.shares.get(&b.id).copied().unwrap_or(1.)) } // drawn at half size
-                    (None, Some(i)) => (stack(&self.cv, &self.body, &self.cv.upload(&front(i, look))?, &self.cv.upload(&icon::side(i))?, DEPTH, s * 0.026, i.size as f32)?, i.size as f32, 1.),
+                    (Some((face, side, ..)), _) => { let n = s + picture::PAD as f32; (stack(&self.cv, &to, &face, &side, DEPTH, s * 0.026, n)?, n, plain / self.shares.get(&b.id).copied().unwrap_or(1.)) } // drawn at half size
+                    (None, Some(i)) => { let n = i.size as f32 / plain; (stack(&self.cv, &to, &self.cv.upload(&front(i, look))?, &self.cv.upload(&picture::side(i))?, DEPTH, s * 0.026, n)?, n, plain) } // as large as the others, and flat just as it is
                     (None, None) => (vec![], s, 1.),
                 };
                 let mut motion = Motion::new((x, y), if first { 1. } else { 0. }, rising(k));
@@ -237,8 +225,9 @@ impl Icons {
                     self.discard(i)?;
                 }
                 let stand = match stand { Some(b) => b, None => Base::new(&self.cv, &self.plates)? };
-                let heap = heap.filter(|_| b.id.starts_with("Appid: ")).map(|(h, more)| heap::Heap::new(self.cv.picture(&self.body, &h, size * more)?, size * more)).transpose()?;
-                self.pieces.push(Piece { key: b.id.clone(), face, area: b.rect, size, plain, swing: 1., layers, heap, told: (false, false), motion, base: Some(stand) });
+                let heap = heap.filter(|_| b.id.starts_with("Appid: ")).map(|(h, more)| heap::Heap::new(self.cv.picture(&to, &h, size * more)?, size * more)).transpose()?;
+                let string = self.string(&b.id, &to, corner, look)?;
+                self.pieces.push(Piece { key: b.id.clone(), to, face, area: b.rect, size, plain, swing: 1., layers, heap, string, motion, base: Some(stand) });
             }
             if let Some(i) = &b.badge {
                 there.push(format!("{} badge", b.id));
@@ -246,18 +235,7 @@ impl Icons {
             }
             if let (Some(t), "StartButton") = (config.theme().and_then(|t| t.hat.as_ref()), b.id.as_str()) {
                 there.push("hat".into());
-                let (to, face) = ((x + t.at.0 * u, y + t.at.1 * u), 1 + config.theme as u64);
-                if let Some(o) = self.find("hat").filter(|o| self.pieces[*o].face == face) {
-                    self.pieces[o].area = b.rect;
-                    self.pieces[o].motion.go(to);
-                } else {
-                    if let Some(o) = self.find("hat") {
-                        self.pieces[o].motion.gone = true;
-                    }
-                    let n = (t.size * u).round();
-                    let layers = self.stack(&(t.draw)(n as usize * 2), 2, n * 0.03, n)?;
-                    self.pieces.push(Piece { key: "hat".into(), face, area: b.rect, size: n, plain: 1., swing: 0.6, layers, heap: None, told: (false, false), motion: Motion::new(to, 0., (rise, rise, 0.)), base: None });
-                }
+                self.hat(b, t, config.theme, (x, y), rise)?;
             }
             let windows = |s: &Self| s.find(&b.id).and_then(|i| s.pieces[i].base.as_ref()).map_or(0, |b| b.windows);
             let was = windows(self);
@@ -282,100 +260,13 @@ impl Icons {
         Ok(())
     }
 
-    /// The badge `i` of the button at `x`, `y`.
-    fn badge(&mut self, b: &App, i: &Image, (x, y): (f32, f32), rise: (f32, f32, f32), first: bool) -> Result<()> {
-        let u = frame::app();
-        let key = format!("{} badge", b.id);
-        let small = u < frame::dpi() * 0.8;
-        let to = if small { (x + 8. * frame::dpi(), y - 9. * frame::dpi()) } else { (x + 9.7 * u, y - 11. * u) };
-        let (old, face) = (self.find(&key), hash(i));
-        // the highlight of the button shines through its edge: that is no other badge
-        let same = self.badges.get(&b.id).is_some_and(|o| !icon::differ(i, o));
-        if let Some(o) = old.filter(|o| self.pieces[*o].face == face || same) {
-            self.pieces[o].area = b.rect;
-            self.pieces[o].motion.go(to);
-            return Ok(());
-        }
-        let n = (i.size as f32 * 1.06).min(if small { 10. * frame::dpi() } else { f32::MAX });
-        let layers = self.stack(i, 2, n * 0.05, n)?;
-        self.badges.insert(b.id.clone(), i.clone());
-        let mut motion = Motion::new(to, if first { 1. } else { 0. }, rise);
-        // another one in place of the old goes on with what that was doing
-        if let Some(o) = old {
-            let m = &self.pieces[o].motion;
-            motion = Motion { seen: 1., at: m.at, tilt: m.tilt, rise: m.rise, hop: m.hop, dip: m.dip, kick: m.kick, ..motion };
-            self.discard(o)?;
-        }
-        self.pieces.push(Piece { key, face, area: b.rect, size: n, plain: 1. / 1.06, swing: 0.6, layers, heap: None, told: (false, false), motion, base: None });
-        Ok(())
-    }
-
     /// Takes a piece away at once.
     fn discard(&mut self, i: usize) -> Result<()> {
         let p = self.pieces.remove(i);
         for v in p.visuals() {
-            self.body.Children()?.Remove(v)?;
+            p.to.Children()?.Remove(&v)?;
         }
         p.base.map_or(Ok(()), |b| b.remove(&self.plates))
-    }
-
-    // ---------------------------------------------------------------- what they say
-
-    /// How the button of an app is lit. The window in front and the pointer follow a rule, the same for every button; only
-    /// what has a colour (a message, the progress of a copy) is taken from the system as it is.
-    fn state(&mut self, a: &App, look: &Look) {
-        let u = frame::app();
-        let active = a.mark.width > 9. * u;
-        let Some(i) = self.find(&a.id) else { return };
-        let r = self.pieces[i].area;
-        let over = self.pace.0.is_some_and(|p| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom);
-        let Some(l) = &mut self.pieces[i].base else { return };
-        if a.tint.is_none() && !over && active && (0.03..0.85).contains(&a.lit) {
-            self.glow.0 = a.lit;
-        } else if a.tint.is_none() && over && !active && (0.02..0.7).contains(&a.lit) {
-            self.glow.1 = a.lit;
-        }
-        // on its way from long to short a mark has a colour of its own, which is neither the one nor the other
-        let whole = if active { a.mark.width > 15.2 * u } else { a.mark.width < 7. * u };
-        if a.tint.is_none() && a.mark.width > 2. && a.mark.width < 24. * u && whole {
-            self.pills[active as usize] = a.mark;
-        }
-        (l.seen, l.tint, l.windows) = (a.mark, a.tint, a.windows);
-        // Start, search and Task View are lit while what they open is there. Under the pointer that is more than its own light
-        let open = !a.id.starts_with("Appid: ") && a.tint.is_none() && a.lit > if over { (self.glow.0 + self.glow.1) / 2. } else { 0.02 };
-        l.open = open;
-        self.relight(look);
-    }
-
-    pub fn relight(&mut self, look: &Look) {
-        let s = Signs { told: self.front.as_ref().map(|f| f.0.as_deref()), fore: self.fore.as_deref(), pills: self.pills, glow: self.glow.0, accent: self.accent };
-        for p in self.pieces.iter_mut().filter(|p| !p.motion.gone) {
-            if let Some(b) = &mut p.base {
-                b.light(&p.key, &s, look);
-            }
-        }
-    }
-
-    /// The accent colour of Windows. It is not read from the marks: they pass through other colours on their way.
-    pub fn accent(&mut self, c: [f32; 3], look: &Look) {
-        self.accent = c;
-        self.relight(look);
-    }
-
-    /// Windows has told which app is in front. It is shown at once, and for a moment counts more than the picture.
-    pub fn front(&mut self, id: Option<String>, look: &Look) {
-        if id.as_ref().is_none_or(|id| self.find(id).is_some()) {
-            self.front = Some((id, Instant::now()));
-            self.relight(look);
-        }
-    }
-
-    /// Which one is in front. For most the mark of Windows tells it.
-    pub fn fore(&mut self, id: Option<String>, look: &Look) {
-        if self.fore != id {
-            self.fore = id;
-            self.relight(look);
-        }
     }
 
     // ---------------------------------------------------------------- what they do
@@ -398,60 +289,13 @@ impl Icons {
         }
     }
 
-    /// Where the bar is hidden just below its edge.
-    pub fn covers(&self) -> Vec<(f32, f32)> {
-        let tabs = match (self.tab.covers(), self.peek.covers()) {
-            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
-            (a, b) => a.or(b),
-        };
-        // and what stands up at the upper edge: a badge, or the hat
-        let high = self.pieces.iter().filter(|p| p.key.ends_with(" badge") || p.key == "hat").map(|p| (p.motion.to.0 - p.size / 2., p.motion.to.0 + p.size / 2.));
-        tabs.into_iter().chain(high).collect()
-    }
-
-    /// The button of an app at a place.
-    pub fn at(&self, p: POINT, look: &Look) -> Option<String> {
-        let there = |r: &RECT| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
-        self.pieces.iter().find(|i| i.base.is_some() && i.key.starts_with("Appid: ") && !i.motion.gone && there(&i.area)).filter(|_| !look.labels).map(|i| i.key.clone())
-    }
-
-    pub fn pull(&mut self, id: &str, look: &Look) -> Result<()> {
-        let Some(i) = self.find(id) else { return Ok(()) };
-        let i = &self.pieces[i];
-        let Some((face, _)) = i.layers.last() else { return Ok(()) };
-        self.hand = Some(hand::Hand::new(&self.cv, id.into(), i.area, &face.Brush()?, i.size, self.accent, look.paper)?);
-        self.faint(id, true);
-        Ok(())
-    }
-
-    fn faint(&mut self, id: &str, on: bool) {
-        for i in self.pieces.iter_mut().filter(|i| i.of(id)) {
-            (i.motion.faint, i.motion.fresh) = (on, true);
-        }
-    }
-
-    pub fn pulled(&self) -> bool {
-        self.hand.as_ref().is_some_and(|h| !h.landing())
-    }
-
-    pub fn let_go(&mut self, back: bool) -> Option<Landing> {
-        let h = self.hand.as_mut().filter(|h| !h.landing())?;
-        let (id, area, done) = (h.key.clone(), h.area(), Arc::new(AtomicBool::new(false)));
-        let zone = h.zone.filter(|_| !back);
-        match zone {
-            Some(_) => h.land(done.clone()),
-            None => self.hand = None,
-        }
-        self.faint(&id, false);
-        Some(Landing { id, zone: zone?, area, done })
-    }
-
     /// Back to how the system draws them.
     pub fn flatten(&mut self) {
         for p in &mut self.pieces {
             p.motion.rise = (p.motion.rise.0, 0., 0.);
             p.motion.gone |= p.key == "hat";
         }
+        self.items.flatten();
     }
 
     /// One step of everything that moves. True while something does. `room`: there is some above the bar.
@@ -482,7 +326,11 @@ impl Icons {
         let front = self.pieces.iter().find(|i| !i.motion.gone && i.base.as_ref().is_some_and(|b| b.active));
         let front = front.filter(|_| merged).map(along);
         let mut busy = self.tab.step(front, look, beat.quick())?;
-        busy |= self.search.step(p, beat.quick(), beat.swift())?;
+        busy |= self.items.step(p, beat.quick(), beat.swift())?;
+        if let Some((x, y)) = self.items.sheds(look) {
+            let u = frame::app();
+            self.bits.throw(&CRUMB, 7, (x, y - 9. * u), 11. * u, u)?;
+        }
         // at any pace but that of a rush across the bar, where one that is there stays, and not for one that is dragged
         let on = self.pieces.iter().filter(|i| merged && (pace < 1600. || self.peek.has(&i.key)) && self.drag.is_none() && i.leaf() && beat.over(&i.area));
         let on = on.filter_map(|i| i.base.as_ref().map(|b| (i.key.as_str(), along(i), b.active, b.windows > 1))).next();
@@ -493,7 +341,7 @@ impl Icons {
                 self.hand = None;
             }
         }
-        let bangs = look.config.theme().is_some_and(|t| t.bangs) && !look.labels;
+        let mut shock = None; // where the first one of a string went off
         for i in &mut self.pieces {
             let drag = self.drag.as_ref().filter(|d| i.of(&d.key));
             let hand = Hand { over: beat.over(&i.area), held: drag.is_some_and(|d| d.held), carried: drag.is_some() };
@@ -501,33 +349,43 @@ impl Icons {
                 self.tapped = Some((i.key.clone(), Instant::now()));
             }
             let mut moved = i.motion.step(&beat, &hand, &i.area, i.swing > 0.);
-            let mut lost = false; // what lay on it
             if let Some(h) = &mut i.heap {
                 let front = !i.motion.gone && i.base.as_ref().is_some_and(|b| b.active);
                 let (other, off) = h.lies.step(front, hand.over || hand.carried, dt);
                 moved |= other;
-                lost = off;
-                if off && !bangs {
+                if off {
                     let u = frame::app();
                     self.bits.throw(&CRUMB, 9, (i.motion.at.0, i.motion.at.1 - 12. * u), 10. * u, u)?;
                 }
             }
-            if bangs && i.leaf() {
-                let front = !i.motion.gone && i.base.as_ref().is_some_and(|b| b.active);
-                let over = hand.over && !hand.carried && beat.calm > 0.3;
-                let ((x, y), u) = (i.motion.at, frame::app());
+            if let Some(s) = &mut i.string {
+                let (runs, active) = i.base.as_ref().map_or((false, false), |b| (b.windows > 0, b.active));
+                let front = !i.motion.gone && active;
                 // an app that is new had no time to get any
-                let new = self.opened.as_ref().is_some_and(|o| o.0 == i.key && o.1.elapsed() < Duration::from_secs(5));
-                if front && !i.told.0 && (lost || new) && self.began.elapsed() > Duration::from_secs(3) {
-                    // where they hang, and on along its upper edge
-                    self.bangs.extend([(0., (-10., -6.)), (0.1, (-3., -11.)), (0.21, (7., -9.))].map(|(t, (a, b))| (t, (x + a * u, y + b * u))));
-                    i.motion.kick = (0.001, 30.);
-                    (self.opened, self.banged) = (None, true);
-                } else if over && !i.told.1 && !front {
-                    self.bits.throw(&SPARK, 3, (x - 11. * u, y - 12. * u), 2. * u, u)?; // the fuse
+                if front && self.opened.as_ref().is_some_and(|o| o.0 == i.key && o.1.elapsed() < Duration::from_secs(5)) && self.began.elapsed() > Duration::from_secs(3) {
+                    self.opened = None;
+                    s.rope.fill();
                 }
-                // for a moment the pointer can be too fast on its way out
-                i.told = (front, hand.over && (over || i.told.1));
+                let over = p.filter(|_| hand.over && !hand.carried).map(|p| p.x as f32 - (i.area.left + i.area.right) as f32 / 2.);
+                let now = s.rope.step(&crackers::Around { runs, front, over, calm: beat.calm > 0.3 }, dt);
+                let u = frame::app();
+                if let Some(k) = now.burst {
+                    let at = s.cracker(k);
+                    self.bits.throw(&FLASHES[s.flash(k)], 1, at, 0., u)?;
+                    self.bits.throw(&SPARK, 5, at, 2. * u, u)?;
+                    self.bits.strew(&SCRAP, 3, at, 3. * u, u, Some(i.motion.at.1 + 13. * u))?;
+                    i.motion.kick = (0.001, 9.);
+                    if now.last {
+                        self.bits.throw(&SMOKE, 3, at, 4. * u, u)?;
+                    }
+                }
+                if now.spark {
+                    self.bits.throw(&EMBER, 1, s.spark(), 0., u)?;
+                }
+                if now.first {
+                    (shock, self.banged) = (Some(i.motion.at.0), true);
+                }
+                moved |= now.moved;
             }
             let leaf = merged && i.leaf();
             if let Some(b) = &mut i.base {
@@ -539,20 +397,25 @@ impl Icons {
             }
             busy |= moved;
         }
-        for (t, at) in &mut self.bangs {
-            *t -= dt;
-            if *t <= 0. {
-                let u = frame::app();
-                self.bits.throw(&FLASH, 1, *at, 0., u)?;
-                self.bits.throw(&SPARK, 11, *at, 2. * u, u)?;
-                self.bits.throw(&SCRAP, 6, *at, 3. * u, u)?;
+        // the others beside it feel it
+        if let Some(x) = shock {
+            let far = 170. * frame::app();
+            for i in &mut self.pieces {
+                let d = i.motion.at.0 - x;
+                if let Some(s) = i.string.as_mut().filter(|_| d != 0. && d.abs() < far) {
+                    s.rope.blow(d.abs() / far * 0.25, -d.signum() * 9. * (1. - d.abs() / far));
+                }
             }
+            busy = true;
         }
-        self.bangs.retain(|b| b.0 > 0.);
-        busy |= !self.bangs.is_empty();
         busy |= self.bits.step(dt)?;
         while let Some(i) = self.pieces.iter().position(|p| p.motion.gone && p.motion.seen <= 0.) {
+            let id = home(&self.pieces[i].key).to_string();
             self.discard(i)?;
+            // its button has gone too, and not only a badge or a picture that is replaced
+            if !self.pieces.iter().any(|o| home(&o.key) == id) && let Some(s) = self.spots.remove(&id) {
+                self.body.Children()?.Remove(&s.all)?;
+            }
         }
         Ok(busy)
     }

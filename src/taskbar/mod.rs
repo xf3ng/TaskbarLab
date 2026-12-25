@@ -327,7 +327,7 @@ impl Strip {
         self.hold(f, grip, look)?;
         let span = f.spans()[APPS].map_or((0, 0), |r| {
             let ((a, b), from) = (ends(&r, wide), if wide { f.bar.left } else { f.bar.top });
-            (a - from - (6. * scale) as i32, b - from + (20. * scale) as i32 + layout::behind(f, scale).0 as i32)
+            (a - from - (6. * scale) as i32, b - from + (20. * scale) as i32)
         });
         if anew || span != self.span {
             self.span = span;
@@ -344,9 +344,8 @@ impl Strip {
             g.goal = 0.;
             return Ok(());
         };
-        let (tail, strip) = layout::behind(f, scale);
-        let (tail, gap) = (tail as i32, width.min(strip as i32) - (3. * scale) as i32);
-        let r = if wide { RECT { left: all.right + tail, right: all.right + tail + gap, ..all } } else { RECT { top: all.bottom + tail, bottom: all.bottom + tail + gap, ..all } };
+        let gap = width.min(layout::behind(f, scale) as i32) - (3. * scale) as i32;
+        let r = if wide { RECT { left: all.right, right: all.right + gap, ..all } } else { RECT { top: all.bottom, bottom: all.bottom + gap, ..all } };
         g.to = ((r.left + r.right) as f32 / 2. - f.bar.left as f32, (r.top + r.bottom) as f32 / 2. - f.bar.top as f32);
         g.goal = 1.;
         if g.dots.is_empty() || g.lit != look.lit {

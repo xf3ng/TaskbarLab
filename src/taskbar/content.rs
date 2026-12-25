@@ -1,17 +1,73 @@
 //! What the widgets and the tray show, on glass: the pictures and texts come from the system's own taskbar, which is hidden
 //! below. Clicks go through to it.
 use crate::canvas::{Canvas, Look, color, ends, inked, soft, step};
-use crate::{config::MILK, desktop::Behind, frame, state::{Side, State}};
+use crate::{config::MILK, desktop::Behind, frame, items::widgets::{self, Widgets}, state::{Side, State}};
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::core::*;
 use windows_numerics::{Vector2, Vector3};
 
-struct Art {
+/// What one side of the bar shows.
+pub struct Art {
+    cv: Canvas,
+    to: ContainerVisual,
+    glows: bool, // what could not be seen on this ground gets a light behind it
+    shown: Option<Shown>,
+}
+
+struct Shown {
     v: SpriteVisual,
     surface: CompositionDrawingSurface,
     side: Side,
     lit: bool, // drawn for something light
+}
+
+impl Art {
+    pub fn new(cv: &Canvas, to: &ContainerVisual, glows: bool) -> Self {
+        Self { cv: cv.clone(), to: to.clone(), glows, shown: None }
+    }
+
+    pub fn show(&mut self, side: Option<&Side>, look: &Look, behind: Option<&Behind>) -> Result<()> {
+        // while the glass goes the text stays as it was
+        let was = self.shown.as_ref().filter(|_| look.config.glass == 0).map(|a| a.lit);
+        let lit = was.unwrap_or_else(|| side.zip(behind).is_some_and(|(s, b)| if look.config.glass == MILK { look.light } else { b.pale(s.rect) }));
+        let old = self.shown.take();
+        let Some(side) = side else {
+            if let Some(o) = old {
+                self.to.Children()?.Remove(&o.v)?;
+            }
+            return Ok(());
+        };
+        if let Some(o) = old {
+            if o.side == *side && o.lit == lit {
+                self.shown = Some(o);
+                return Ok(());
+            }
+            let size = |s: &Side| (s.rect.right - s.rect.left, s.rect.bottom - s.rect.top);
+            if size(&o.side) == size(side) {
+                self.shown = Some(Shown { side: side.clone(), lit, ..o });
+                return self.engrave();
+            }
+            self.to.Children()?.Remove(&o.v)?;
+        }
+        let (w, h) = ((side.rect.right - side.rect.left) as f32, (side.rect.bottom - side.rect.top) as f32);
+        let surface = self.cv.surface(w, h)?;
+        let v = self.cv.sprite(&self.to, &self.cv.c.CreateSurfaceBrushWithSurface(&surface)?.cast()?, w, h)?;
+        self.shown = Some(Shown { v, surface, side: side.clone(), lit });
+        self.engrave()
+    }
+
+    /// Draws it, the text in what can be read here.
+    fn engrave(&self) -> Result<()> {
+        let Some(a) = &self.shown else { return Ok(()) };
+        let r = a.side.rect;
+        a.v.SetOffset(Vector3 { X: r.left as f32, Y: r.top as f32, Z: 0. })?;
+        let mut px = inked(&a.side, a.lit);
+        if self.glows {
+            glow(&mut px, (r.right - r.left) as usize, a.lit, (2.4 * frame::dpi()) as usize);
+        }
+        self.cv.fill(&a.surface, r.right - r.left, r.bottom - r.top, &px)
+    }
 }
 
 /// The button under the pointer.
@@ -25,9 +81,9 @@ struct Spot {
 }
 
 pub struct Content {
-    cv: Canvas,
     pub root: ContainerVisual,
-    art: [Option<Art>; 2],
+    widgets: Widgets,
+    tray: Art,
     spot: Spot,
     pub ready: bool, // what they show is known
 }
@@ -40,7 +96,7 @@ impl Content {
         let v = cv.sprite(&root, &ink.cast()?, 0., 0.)?;
         v.SetOpacity(0.)?;
         let spot = Spot { all: vec![], shape: cv.cut(&v)?, v, ink, at: None, seen: 0. };
-        Ok(Self { cv: cv.clone(), root, art: [None, None], spot, ready: false })
+        Ok(Self { widgets: Widgets::new(cv, &root), tray: Art::new(cv, &root, true), root, spot, ready: false })
     }
 
     /// Takes over what they show now.
@@ -49,7 +105,7 @@ impl Content {
         // the small ones, network and volume, are one button
         let wide = look.wide();
         let small = |r: &RECT| { let (a, b) = ends(r, wide); (b - a) as f32 / frame::dpi() };
-        let mut all: Vec<RECT> = f.widgets.iter().map(|b| b.rect).collect();
+        let mut all: Vec<RECT> = widgets::places(f).collect();
         let mut joins = false;
         for r in f.tray.iter().map(|b| b.rect).filter(|r| small(r) > 14.) {
             let tiny = small(&r) < 28.;
@@ -61,49 +117,8 @@ impl Content {
         }
         self.spot.all = all;
         let Some(sides) = &f.sides else { return Ok(()) };
-        for (k, side) in sides.iter().enumerate() {
-            // while the glass goes the text stays as it was
-            let was = self.art[k].as_ref().filter(|_| look.config.glass == 0).map(|a| a.lit);
-            let lit = was.unwrap_or_else(|| side.as_ref().zip(behind).is_some_and(|(s, b)| if look.config.glass == MILK { look.light } else { b.pale(s.rect) }));
-            let old = self.art[k].take();
-            let Some(side) = side else {
-                if let Some(o) = old {
-                    self.root.Children()?.Remove(&o.v)?;
-                }
-                continue;
-            };
-            if let Some(o) = old {
-                if o.side == *side && o.lit == lit {
-                    self.art[k] = Some(o);
-                    continue;
-                }
-                let size = |s: &Side| (s.rect.right - s.rect.left, s.rect.bottom - s.rect.top);
-                if size(&o.side) == size(side) {
-                    self.art[k] = Some(Art { side: side.clone(), lit, ..o });
-                    self.engrave(k)?;
-                    continue;
-                }
-                self.root.Children()?.Remove(&o.v)?;
-            }
-            let (w, h) = ((side.rect.right - side.rect.left) as f32, (side.rect.bottom - side.rect.top) as f32);
-            let surface = self.cv.surface(w, h)?;
-            let v = self.cv.sprite(&self.root, &self.cv.c.CreateSurfaceBrushWithSurface(&surface)?.cast()?, w, h)?;
-            self.art[k] = Some(Art { v, surface, side: side.clone(), lit });
-            self.engrave(k)?;
-        }
-        Ok(())
-    }
-
-    /// Draws one of the sides, the text in what can be read here.
-    fn engrave(&self, k: usize) -> Result<()> {
-        let Some(a) = &self.art[k] else { return Ok(()) };
-        let r = a.side.rect;
-        a.v.SetOffset(Vector3 { X: r.left as f32, Y: r.top as f32, Z: 0. })?;
-        let mut px = inked(&a.side, a.lit);
-        if k == 1 {
-            glow(&mut px, (r.right - r.left) as usize, a.lit, (2.4 * frame::dpi()) as usize);
-        }
-        self.cv.fill(&a.surface, r.right - r.left, r.bottom - r.top, &px)
+        self.widgets.show(sides[0].as_ref(), look, behind)?;
+        self.tray.show(sides[1].as_ref(), look, behind)
     }
 
     /// Lights up what is under the pointer. True while it changes.

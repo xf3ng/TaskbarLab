@@ -144,7 +144,7 @@ fn reg(args: &[&str]) -> Option<String> {
 pub fn autostart() -> bool {
     let mut v = [0u16; 1024];
     let mut n = size_of_val(&v) as u32;
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!(r"SoftwareMicrosoftWindowsCurrentVersionRun"), w!("TaskbarLab"), RRF_RT_REG_SZ, None, Some(v.as_mut_ptr() as _), Some(&mut n)) };
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), w!("TaskbarLab"), RRF_RT_REG_SZ, None, Some(v.as_mut_ptr() as _), Some(&mut n)) };
     let told = String::from_utf16_lossy(&v[..(n as usize / 2).min(v.len())]).to_lowercase();
     r.is_ok() && std::env::current_exe().is_ok_and(|e| told.contains(&e.display().to_string().to_lowercase()))
 }

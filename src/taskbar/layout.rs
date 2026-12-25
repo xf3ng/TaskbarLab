@@ -179,9 +179,9 @@ impl Stage {
     /// Asks for the shape of this moment and gives the one the taskbar has by now, for our picture of it: the two must not
     /// come apart. When Explorer is busy ours goes ahead after a while.
     pub fn trim(&mut self) -> ([RECT; 3], f32) {
-        let n = crate::native::clip_soon(self.parts(), self.radius());
+        let n = crate::shape::clip_soon(self.parts(), self.radius());
         self.sent.push_back((n, self.slots(), self.bend(), std::time::Instant::now()));
-        let done = crate::native::clipped_to();
+        let done = crate::shape::clipped_to();
         while self.sent.len() > 1 && (self.sent[1].0 <= done || self.sent[0].3.elapsed() > std::time::Duration::from_millis(250)) {
             self.sent.pop_front();
         }
@@ -190,7 +190,7 @@ impl Stage {
 
     /// Whether the last shape asked for is there.
     pub fn trimmed(&self) -> bool {
-        self.sent.back().is_none_or(|s| s.0 <= crate::native::clipped_to())
+        self.sent.back().is_none_or(|s| s.0 <= crate::shape::clipped_to())
     }
 
     /// The pieces there are, as the taskbar is to be cut.
@@ -210,29 +210,45 @@ pub fn grip(scale: f32) -> f32 {
     (20. * scale).floor()
 }
 
-/// What there is room for behind the last app, up to the next piece: something that a theme hangs there, or nothing of it, and the
-/// strip. A new button comes at once, but Windows makes room for it a moment later.
-pub fn behind(l: &State, scale: f32) -> (f32, f32) {
+fn ends(l: &State) -> [Option<(f32, f32)>; 3] {
     let wide = l.bar.right - l.bar.left >= l.bar.bottom - l.bar.top;
-    let (tail, grip) = ((here().tail.load(Relaxed) as f32 * scale).floor(), grip(scale));
-    let ends = l.spans().map(|r| r.map(|r| if wide { (r.left as f32, r.right as f32) } else { (r.top as f32, r.bottom as f32) }));
-    let Some(apps) = ends[APPS] else { return (tail, grip) };
+    l.spans().map(|r| r.map(|r| if wide { (r.left as f32, r.right as f32) } else { (r.top as f32, r.bottom as f32) }))
+}
+
+/// How much there is room for behind the last app, up to the next piece: the strip, or less of it.
+pub fn behind(l: &State, scale: f32) -> f32 {
+    let (grip, ends) = (grip(scale), ends(l));
+    let Some(apps) = ends[APPS] else { return grip };
     let next = [ends[0], ends[2]].into_iter().flatten().map(|e| e.0).filter(|a| *a >= apps.1).fold(f32::MAX, f32::min);
-    let room = next - apps.1 - pad(scale) * 1.45;
-    let tail = if room >= tail + grip { tail } else { 0. };
-    (tail, grip.min((room - tail).max(pad(scale))))
+    grip.min((next - apps.1 - pad(scale) * 1.45).max(pad(scale)))
+}
+
+/// Where a theme hangs something: behind the widgets, or where there are none before the tray. Never beside the apps, where buttons come and
+/// go. Which piece that is, where its room begins along the screen, and how wide that is. None = nothing hangs, or there is no room for it.
+pub fn hook(l: &State, scale: f32) -> Option<(usize, f32, f32)> {
+    let (tail, free, ends) = ((here().tail.load(Relaxed) as f32 * scale).floor(), pad(scale) * 1.45, ends(l));
+    if tail == 0. {
+        return None;
+    }
+    if let Some(w) = ends[0] {
+        let next = [ends[APPS], ends[2]].into_iter().flatten().map(|e| e.0).filter(|a| *a >= w.1).fold(f32::MAX, f32::min);
+        return (next - w.1 >= tail + free).then_some((0, w.1, tail));
+    }
+    let (t, before) = (ends[2]?, ends[APPS].map_or(0., |a| a.1 + behind(l, scale)));
+    (t.0 - before >= tail + free).then_some((2, t.0 - tail, tail))
 }
 
 /// Where the pieces for the widgets, the apps and the tray begin and end along the bar, whatever they are made of.
 pub fn pieces(l: &State, scale: f32) -> [Option<(f32, f32)>; 3] {
     let (w, h) = (l.bar.right - l.bar.left, l.bar.bottom - l.bar.top);
     let (long, pad, grip) = (w.max(h) as f32, pad(scale), grip(scale));
-    let (tail, strip) = behind(l, scale);
+    let (strip, hook) = (behind(l, scale), hook(l, scale));
+    let more = |k: usize| hook.filter(|h| h.0 == k).map_or(0., |h| h.2);
     let ends = |r: RECT| if w >= h { ((r.left - l.bar.left) as f32, (r.right - l.bar.left) as f32) } else { ((r.top - l.bar.top) as f32, (r.bottom - l.bar.top) as f32) };
-    let mut end = [pad, strip + tail, pad].into_iter();
-    let mut cut = l.spans().map(|g| (g, end.next().unwrap())).map(|(g, end)| g.map(ends).map(|(a, b)| {
+    let mut room = [(pad, pad + more(0)), (pad, strip), (pad + more(2), pad)].into_iter();
+    let mut cut = l.spans().map(|g| (g, room.next().unwrap())).map(|(g, (start, end))| g.map(ends).map(|(a, b)| {
         // close to the end of the bar it reaches it: the corner of the screen is the easiest place to hit
-        let a = a - pad;
+        let a = a - start;
         (if a < grip { 0. } else { a }, (b + end).min(long))
     }));
     // with the apps at the start of the bar Windows puts the widgets beside the tray
@@ -288,13 +304,27 @@ mod tests {
         crate::bar::enter("a full bar".into());
         here().tail.store(22, Relaxed);
         let of = |right: i32| { let mut l = state(true); l.apps = vec![app(400, right)]; (behind(&l, 1.), pieces(&l, 1.)) };
-        assert_eq!(of(1500).0, (22., 20.));
-        assert_eq!(of(1642).0.0, 22., "as close as Windows lets them come");
-        assert_eq!(of(1662).0, (0., 20.), "there is no room for what hangs there");
+        assert_eq!((of(1500).0, of(1662).0), (20., 20.));
+        assert!(of(1690).0 < 10., "there is no room for the strip");
         for right in [1500, 1600, 1640, 1660, 1680] {
             let [_, a, t] = of(right).1;
             assert!(a.unwrap().1 < t.unwrap().0 && a.unwrap().1 > right as f32, "{right}");
         }
+    }
+
+    #[test]
+    fn what_hangs_there_is_behind_the_widgets_or_before_the_tray_and_never_beside_the_apps() {
+        crate::bar::enter("a lantern".into());
+        let of = |widgets: bool, apps: (i32, i32)| { let mut l = state(widgets); l.apps = vec![app(apps.0, apps.1)]; (hook(&l, 1.), pieces(&l, 1.)) };
+        assert_eq!(of(true, (400, 1500)).0, None, "a theme that has nothing to hang");
+        here().tail.store(22, Relaxed);
+        let (h, p) = of(true, (400, 1500));
+        assert_eq!((h, p[0].unwrap().1), (Some((0, 150., 22.)), 150. + 6. + 22.));
+        assert_eq!(p[APPS].unwrap().1, 1500. + 20., "nothing is kept free behind the apps");
+        assert_eq!(of(true, (170, 1500)).0, None, "the apps come too close");
+        let (h, p) = of(false, (400, 1500));
+        assert_eq!((h, p[2].unwrap().0), (Some((2, 1678., 22.)), 1700. - 6. - 22.));
+        assert_eq!(of(false, (400, 1670)).0, None);
     }
 
     #[test]
