@@ -1,0 +1,347 @@
+//! The click-through window over the taskbar. Everything in it is a Windows Composition visual, so DWM draws it on the GPU.
+//! It puts the two halves together, the bar (`taskbar`) and what stands on it (`icons`), and what a theme adds to them.
+//!
+//! The rule: over the apps the taskbar is ours from edge to edge, always. The ground, the highlights, the running marks,
+//! icons and badges are drawn here, and the system's own row below is never seen while ours is there. Nothing changes hands
+//! when something moves, so nothing can flash or show a seam.
+use crate::canvas::{Canvas, Look, PACE, Sheet, soft};
+use crate::{bar::here, config::{Config, MILK}, desktop::Behind, frame::{self, Colors}, icons::{Icons, Landing}, light, native, sense, state::State, taskbar::{Strip, layout::{APPS, INSET, behind}}, theme::{decor::Decor, dress::Dress}};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use windows::UI::Composition::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+use windows_numerics::Vector3;
+
+pub const CLASS: PCWSTR = w!("taskbar_lab_overlay");
+
+pub struct Overlay {
+    sheet: Sheet,
+    cv: Canvas,
+    root: ContainerVisual,
+    skin: ContainerVisual, // all that stands in for the system's row
+    body: ContainerVisual, // the icons on it
+    strip: Strip,
+    icons: Icons,
+    decor: Option<(Decor, (usize, i32, i32, bool))>, // what falls, and what it was made for
+    dress: Option<Dress>, // of the theme
+    look: Look,
+    cover: (f32, f32), // how much of `skin` and `body` is seen, and the goal
+    leave: Option<f32>, // 0..1 on the way off the screen
+    room: i32, // our window reaches this far above the taskbar, for icons that jump
+    shown: bool,
+    pressed: bool, // the button of the mouse is held on the bar
+    click: bool,   // and has just gone down
+}
+
+static SHELL: AtomicU32 = AtomicU32::new(u32::MAX);
+
+extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_CLOSE {
+        crate::bar::quit(); // "taskbar-lab stop"
+        return LRESULT(0);
+    }
+    if m == WM_SETTINGCHANGE || m == WM_DWMCOLORIZATIONCOLORCHANGED {
+        sense::settings_changed();
+    }
+    // for Task View and Start Windows lifts the taskbar above everything else, and what belongs to it with it, but below it. Whatever we do
+    // ourselves does not ask first
+    if m == WM_WINDOWPOSCHANGING {
+        here().climbed.store(sense::now(), Relaxed);
+    }
+    // Windows tells taskbars about every program window that comes, goes, flashes or is in front
+    if m == SHELL.load(Relaxed) {
+        sense::on_shell(w.0, l.0);
+    }
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+impl Overlay {
+    pub fn new() -> Result<Self> {
+        let owner = native::hwnd(); // an owned window rises and sinks with the taskbar, above Start too
+        unsafe {
+            let sheet = Sheet::new(CLASS, Some(wndproc), owner)?;
+            SHELL.store(RegisterWindowMessageW(w!("SHELLHOOK")), Relaxed);
+            let _ = RegisterShellHookWindow(sheet.hwnd);
+            let (cv, root) = (sheet.cv.clone(), sheet.root.clone());
+            // from the bottom up: the bar, the icons, what stands above both
+            let (skin, body) = (cv.group(&root)?, cv.group(&root)?);
+            skin.SetOpacity(0.)?;
+            body.SetOpacity(0.)?;
+            let strip = Strip::new(&cv, &root, &skin)?;
+            let icons = Icons::new(&cv, &body)?;
+            Ok(Self { sheet, cv, root, skin, body, strip, icons, decor: None, dress: None, look: Look::default(), cover: (0., 0.), leave: None, room: 0, shown: false, pressed: false, click: false })
+        }
+    }
+
+    // ---------------------------------------------------------------- what there is to show
+
+    /// Takes over a new state of the taskbar, or other settings.
+    pub fn show(&mut self, f: &State, scale: f32, light: bool, grip: i32, config: &Config) -> Result<()> {
+        let (first, old, bar) = (self.icons.none(), self.look.clone(), f.bar);
+        let look = &mut self.look;
+        (look.config, look.scale, look.light, look.paper) = (config.clone(), scale, light, light::apps());
+        look.at = RECT { right: look.at.left + bar.right - bar.left, bottom: look.at.top + bar.bottom - bar.top, ..look.at };
+        let wide = look.wide();
+        let mut widths: Vec<i32> = f.apps.iter().filter(|b| b.id.starts_with("Appid: ")).map(|b| if wide { b.rect.right - b.rect.left } else { b.rect.bottom - b.rect.top }).collect();
+        widths.sort();
+        look.holes = f.holes() > 0;
+        look.labels = widths.get(widths.len() / 2).is_some_and(|w| *w as f32 > 66. * frame::app());
+        // at the upper edge of the screen there is none
+        let room = if native::edge() == (false, false) { (14. * scale) as i32 } else { 0 };
+        if room != self.room {
+            self.room = room;
+            self.root.SetOffset(Vector3 { X: 0., Y: room as f32, Z: 0. })?;
+        }
+
+        self.strip.read(f, &self.look)?;
+        self.see();
+        self.icons.restyle(&old, &self.look)?;
+        self.icons.show(f, &self.look, self.strip.wallpaper())?;
+        self.icons.relight(&self.look);
+        self.strip.show(f, grip, first || light != old.light, &self.look)?;
+        self.decorate(f)?;
+
+
+        self.cover.1 = if self.look.bare() { 0. } else { 1. };
+        if first {
+            self.cover.0 = 0.; // both look nearly the same at this moment: one fades into the other
+        }
+        self.look.at = native::bar_rect(); // it may be on its way in or out
+        let at = self.look.at;
+        unsafe { SetWindowPos(self.sheet.hwnd, Some(HWND_TOPMOST), at.left, at.top - self.room, bar.right - bar.left, bar.bottom - bar.top + self.room, SWP_NOACTIVATE | SWP_NOOWNERZORDER) }
+    }
+
+    /// The material decides how bright the things on it have to be.
+    fn see(&mut self) {
+        (self.look.glass, self.look.lit) = self.strip.glass(&self.look);
+    }
+
+    /// New colours of the bar.
+    pub fn colors(&mut self, c: Colors) -> Result<()> {
+        self.strip.colors(c, self.icons.covers(), &self.look)
+    }
+
+    /// What is behind the taskbar now. It is shown with the next state.
+    pub fn behind(&mut self, b: Behind) {
+        self.strip.behind(b);
+        self.see();
+        self.icons.relight(&self.look);
+    }
+
+    /// The pieces of the bar changed, or their corners.
+    pub fn open(&mut self, slots: [RECT; 3], radius: f32, unrest: [f32; 3]) -> Result<()> {
+        self.strip.open(slots, radius, unrest, &self.look)?;
+        self.hang()
+    }
+
+    /// The accent colour of Windows, or whether programs are light, may be another one.
+    pub fn accent(&mut self, c: [f32; 3]) {
+        self.look.paper = light::apps();
+        self.icons.accent(c, &self.look);
+    }
+
+    /// Which app has come to the front, None = no app.
+    pub fn front(&mut self, id: Option<String>) {
+        self.icons.front(id, &self.look);
+    }
+
+    /// Which app is in front now, as far as it is known.
+    pub fn fore(&mut self, id: Option<String>) {
+        self.icons.fore(id, &self.look);
+    }
+
+    pub fn answer(&mut self, id: &str, back: bool) {
+        self.icons.answer(id, back);
+    }
+
+    pub fn press(&mut self, on: bool) {
+        self.click |= on && !self.pressed;
+        self.pressed = on;
+        self.icons.press(on);
+    }
+
+    pub fn grab(&mut self, p: POINT) -> Result<bool> {
+        self.icons.grab(p, &self.look)
+    }
+
+    pub fn carry(&mut self, p: POINT) {
+        self.icons.carry(p, &self.look);
+    }
+
+    pub fn drop(&mut self) {
+        self.icons.drop();
+    }
+
+    // ---------------------------------------------------------------- pulling an icon out
+
+    /// The button of an app at a place.
+    pub fn at(&self, p: POINT) -> Option<String> {
+        self.icons.at(p, &self.look)
+    }
+
+    /// Its icon goes with the pointer from now on, over the whole screen.
+    pub fn pull(&mut self, id: &str) -> Result<()> {
+        self.icons.pull(id, &self.look)
+    }
+
+    pub fn pulled(&self) -> bool {
+        self.icons.pulled()
+    }
+
+    /// The icon is let go. Which app was meant, the place for its window, and what to say when that is there. None = nowhere.
+    pub fn let_go(&mut self, back: bool) -> Option<Landing> {
+        self.icons.let_go(back)
+    }
+
+    pub fn dropped(&mut self) {
+        self.icons.dropped();
+    }
+
+    // ---------------------------------------------------------------- the theme, and what falls
+
+    fn hang(&mut self) -> Result<()> {
+        if let Some((d, _)) = &mut self.decor {
+            d.over(self.strip.slots(), 5. * self.look.scale)?;
+        }
+        Ok(())
+    }
+
+    /// Makes, keeps or removes what the theme dresses the bar with, and what falls over one that lies.
+    fn decorate(&mut self, f: &State) -> Result<()> {
+        let (w, h) = (f.bar.right - f.bar.left, f.bar.bottom - f.bar.top);
+        let (config, scale, light) = (&self.look.config, self.look.scale, self.look.light);
+        let (theme, fall) = (config.theme().filter(|_| !self.look.labels), config.fall().filter(|_| w > h));
+        here().decor.store(theme.is_some() || fall.is_some(), Relaxed);
+
+        // milk has capsules on the long bar too
+        let round = config.trim || self.look.glass && config.glass == MILK;
+        let made = (config.theme, (w, h), round, self.look.glass, light);
+        if let Some(d) = self.dress.take_if(|d| theme.is_none() || d.made != made) {
+            self.root.Children()?.Remove(&d.over)?;
+            self.strip.tint.Children()?.Remove(&d.under)?;
+        }
+        if let (Some(t), None) = (theme, &self.dress) {
+            let d = Dress::new(&self.cv, t, made, &self.look)?;
+            // below the icons and their tabs
+            self.root.Children()?.InsertBelow(&d.over, &self.body)?;
+            self.strip.tint.Children()?.InsertAtTop(&d.under)?;
+            self.dress = Some(d);
+        }
+        if let Some(d) = &mut self.dress {
+            let top = if round { (INSET * scale).round() } else { 0. };
+            let room = behind(f, scale).0;
+            d.hang(f.spans()[APPS].filter(|_| room > 0.).map(|r| if w > h { ((r.right - f.bar.left) as f32 + 11. * scale, top) } else { (w as f32 / 2., (r.bottom - f.bar.top) as f32 + 2. * scale) }));
+        }
+
+        let want = (config.falling, w, h, self.look.lit);
+        if let Some((d, _)) = self.decor.take_if(|d| fall.is_none() || d.1 != want) {
+            self.root.Children()?.Remove(&d.root)?;
+        }
+        if let (Some(f), None) = (fall, &self.decor) {
+            let d = Decor::new(&self.cv, f, (w as f32, h as f32), scale, self.look.lit)?;
+            self.root.Children()?.InsertAtTop(&d.root)?;
+            self.decor = Some((d, want));
+        }
+        self.hang()
+    }
+
+    pub fn fall(&mut self, dt: f32) -> Result<()> {
+        match &mut self.decor {
+            Some((d, _)) if self.shown => d.fall(dt),
+            _ => Ok(()),
+        }
+    }
+
+    /// What hangs there swings a little, now and then.
+    pub fn stir(&self) -> Result<()> {
+        self.dress.as_ref().filter(|_| self.shown).map_or(Ok(()), |d| d.stir())
+    }
+
+    // ---------------------------------------------------------------- moving
+
+    /// Goes along with a taskbar that slides in or out.
+    pub fn follow(&mut self, bar: RECT) {
+        let at = &mut self.look.at;
+        if (bar.left, bar.top) != (at.left, at.top) {
+            *at = bar;
+            let _ = unsafe { SetWindowPos(self.sheet.hwnd, None, bar.left, bar.top - self.room, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER) };
+        }
+    }
+
+    /// Everything goes back to how the system draws it, in a wave.
+    pub fn flatten(&mut self) {
+        self.cover.1 = 0.;
+        self.icons.flatten();
+        self.strip.leave();
+        if let Some(d) = &mut self.dress {
+            d.leave();
+        }
+    }
+
+    /// The taskbar has jumped to another edge: what is still here sinks into the edge it was at. True until it has.
+    pub fn sink(&mut self, dt: f32) -> Result<bool> {
+        let t = (self.leave.unwrap_or(0.) + dt / 0.24).min(1.);
+        self.leave = Some(t);
+        let (m, at) = (native::screen(), self.look.at);
+        let (w, h) = ((at.right - at.left) as f32, (at.bottom - at.top) as f32);
+        let k = t * t * (2.2 - 1.2 * t);
+        let d = if w > h { (0., if at.top <= m.top { -h } else { h }) } else { (if at.left <= m.left { -w } else { w }, 0.) };
+        self.root.SetOffset(Vector3 { X: d.0 * k, Y: d.1 * k + self.room as f32, Z: 0. })?;
+        self.root.SetOpacity(1. - k * k)?;
+        Ok(t < 1.)
+    }
+
+    /// One step of everything that moves. True while something does.
+    pub fn tick(&mut self, p: Option<POINT>, dt: f32) -> Result<bool> {
+        let quick = dt * PACE;
+        let mut busy = false;
+        if self.cover.0 != self.cover.1 {
+            // ours fades while the icons sink, so there is no moment at which one takes the place of the other: a pixel more or
+            // less would be seen as a jerk
+            let d = self.cover.1 - self.cover.0;
+            self.cover.0 = if d > 0. { if d < 0.02 { 1. } else { self.cover.0 + d * (1. - (-20. * quick).exp()) } } else { (self.cover.0 - 4.5 * quick).max(0.) };
+            self.skin.SetOpacity(soft(self.cover.0))?;
+            self.body.SetOpacity(soft(self.cover.0))?;
+            busy = true;
+        }
+        busy |= self.strip.step(p, &self.look, dt)?;
+        busy |= self.icons.step(p, &self.look, self.room > 0, dt)?;
+        let click = std::mem::take(&mut self.click);
+        if let Some(d) = &mut self.dress {
+            d.point(p.map(|p| ((p.x - self.look.at.left) as f32, (p.y - self.look.at.top) as f32)), click)?;
+            let pieces = self.strip.pieces(&self.look);
+            self.icons.fence(&pieces, &self.look)?;
+            busy |= d.step(pieces, dt)?;
+            // what hangs beside it feels the bang
+            if self.icons.banged() {
+                d.stir()?;
+            }
+        }
+        Ok(busy)
+    }
+
+    // ---------------------------------------------------------------- the window
+
+    /// Whether it shows all that is on the taskbar, so that the system's own is not needed below it.
+    pub fn covers(&self) -> bool {
+        self.shown && self.cover == (1., 1.) && self.strip.covers()
+    }
+
+    /// Shows or hides everything, for full-screen programs.
+    pub fn visible(&mut self, on: bool) {
+        if on != self.shown {
+            self.shown = on;
+            unsafe {
+                let _ = ShowWindow(self.sheet.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            }
+        }
+    }
+
+    /// The taskbar is topmost too and climbs over us when it is used.
+    pub fn raise(&self) {
+        if let Some(bar) = native::hwnd() {
+            self.sheet.above(bar);
+        }
+    }
+}
