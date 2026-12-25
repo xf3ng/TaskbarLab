@@ -45,7 +45,7 @@ fn add(h: HWND) {
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = WM_ICON;
     d.hIcon = hicon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as usize * 2).unwrap_or_default();
-    for (t, c) in d.szTip.iter_mut().zip("TaskbarLab".encode_utf16()) {
+    for (t, c) in d.szTip.iter_mut().zip(concat!("TaskbarLab ", env!("CARGO_PKG_VERSION")).encode_utf16()) {
         *t = c;
     }
     let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &d) };

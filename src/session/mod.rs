@@ -383,7 +383,10 @@ impl<'a> Session<'a> {
         }
         while let Ok(u) = self.news.try_recv() {
             match u {
-                Update::State(f) if self.pointer.moving() => self.later = Some(f),
+                Update::State(f) if self.pointer.moving() => {
+                    self.pointer.told();
+                    self.later = Some(f);
+                }
                 // most changes on the taskbar are none for us
                 Update::State(f) if self.shown.as_ref().is_some_and(|s| s.same(&f)) => self.shown = Some(f), // another title
                 Update::State(f) => self.take(f)?,
@@ -461,7 +464,8 @@ impl<'a> Session<'a> {
     fn point(&mut self) -> Result<()> {
         self.pointer.step(&mut self.over, self.shown.as_ref(), self.ready, self.set.pull, self.dpi)?;
         // a button has been moved, and the system has finished too: what it shows now counts
-        if self.pointer.arrived() {
+        let (over, now) = (&self.over, self.later.as_ref().or(self.shown.as_ref()));
+        if self.pointer.arrived(|| now.is_none_or(|f| over.agrees(f)), || now.is_none_or(|f| over.alike(f))) {
             self.over.dropped();
             self.shown = self.later.take().or(self.shown.take());
             self.show()?;

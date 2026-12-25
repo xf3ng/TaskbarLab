@@ -246,7 +246,7 @@ pub fn close() {
 }
 
 fn title() -> HSTRING {
-    HSTRING::from(T("TaskbarLab 设置", "TaskbarLab 設定", "TaskbarLab Settings").say())
+    HSTRING::from(format!("{} {}", T("TaskbarLab 设置", "TaskbarLab 設定", "TaskbarLab Settings").say(), env!("CARGO_PKG_VERSION")))
 }
 
 /// Another language: other words need another width. The right edge stays.

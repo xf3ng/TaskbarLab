@@ -6,6 +6,7 @@ pub mod desktop;
 pub mod frame;
 pub mod light;
 pub mod listen;
+pub mod mouse;
 pub mod native;
 pub mod sense;
 pub mod state;

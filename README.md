@@ -116,7 +116,8 @@ The defaults are in `settings.ini` next to the program. `session.ini` holds what
 ## How it works
 
 - The places of the native buttons are read with UI Automation. `SetWindowRgn` cuts away the empty parts
-- Everything is drawn on a click-through window owned by the taskbar, with Windows Composition. Every click goes to the native taskbar below
+- Everything is drawn on a click-through window owned by the taskbar, with Windows Composition. Every click goes to the native taskbar below. An icon you drag is moved by Windows; ours goes along at once and takes the order of Windows when it is let go
+- While the pointer is near a taskbar, Windows tells the program where the button of the mouse goes down and up (raw input, of the mouse only). Nothing is held back or changed, and no keys are read
 - While glass covers all of it, the native taskbar is made invisible, but keeps its place and takes the clicks. A small second process waits for the first one to end and then restores the taskbar, whatever the reason. A program that hangs is ended after about 20 seconds
 - No screenshots in a loop: notifications of Windows tell when something has changed
 - One process looks after the taskbars of all screens, with a thread for each
@@ -145,7 +146,7 @@ After a crash the taskbar is restored first, and then the program starts again, 
 
 ## Privacy
 
-The program looks at the taskbar itself, for colours and badges, and not at your windows. For glass it also takes a picture of the desktop, wallpaper and icons, and keeps only the strip behind the taskbar. None of it is written to disk or sent anywhere.
+The program looks at the taskbar itself, for colours and badges, and not at your windows. For glass it also takes a picture of the desktop, wallpaper and icons, and keeps only the strip behind the taskbar. Of the mouse it only uses where the pointer is and whether its left button is down. None of it is written to disk or sent anywhere.
 
 ## Known limits
 

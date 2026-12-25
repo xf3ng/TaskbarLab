@@ -472,6 +472,10 @@ impl Icons {
         if let Some(d) = &mut self.drag {
             d.zoom += (if d.held { 1.1 } else { 1. } - d.zoom) * beat.near();
         }
+        // from here on it answers to the pointer again, whether the taskbar has told of its new place or not
+        if self.drag.as_ref().is_some_and(|d| !d.held && d.zoom < 1.01 && self.pieces.iter().filter(|i| i.of(&d.key)).all(|i| i.motion.at == i.motion.to)) {
+            self.dropped();
+        }
         let hover = self.glow.1 * look.skin().calm();
         let merged = look.config.mark == MERGED && !look.labels;
         let along = |i: &Piece| if look.wide() { i.motion.at.0 } else { i.motion.at.1 };

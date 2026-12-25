@@ -30,7 +30,7 @@ mod session;
 
 use icons::{follow, picture as icon};
 use settings::{config, menu, panel};
-use system::{bar, desktop, frame, light, listen, log, native, sense, state, window};
+use system::{bar, desktop, frame, light, listen, log, mouse, native, sense, state, window};
 use taskbar::layout;
 
 use bar::QUIT;

@@ -198,6 +198,21 @@ impl Overlay {
         self.icons.dropped();
     }
 
+    /// Whether all is as Windows draws it.
+    pub fn bare(&self) -> bool {
+        self.look.bare()
+    }
+
+    /// Whether the taskbar has the buttons in the same order as ours.
+    pub fn alike(&self, f: &State) -> bool {
+        self.icons.alike(f)
+    }
+
+    /// Whether it has them at the same places, too.
+    pub fn agrees(&self, f: &State) -> bool {
+        self.icons.agrees(f)
+    }
+
     // ---------------------------------------------------------------- the theme, and what falls
 
     fn hang(&mut self) -> Result<()> {

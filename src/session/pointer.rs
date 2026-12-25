@@ -1,5 +1,5 @@
 //! What the mouse does on the taskbar. It is only looked at: every click goes to the system's own taskbar below ours.
-use crate::{bar, native, overlay::Overlay, state::State, window};
+use crate::{bar, mouse, native, overlay::Overlay, state::State, window};
 use crate::sense::{Cue, ring};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -15,9 +15,11 @@ pub struct Pointer {
     pub on_bar: bool,
     pub near: bool, // or not far from it, and may be there in a moment
     held: Option<POINT>, // where its button went down
+    ear: Option<mouse::Ear>, // while it is near: that is told at the very moment
     grip: (Instant, Option<String>), // since when, and on which app
     pub carrying: bool, // a button of the taskbar goes with it
     dropped: Option<Instant>, // that was let go
+    told: Option<Duration>, // how long after that the system has last told of its order
 }
 
 fn down(k: VIRTUAL_KEY) -> bool {
@@ -32,7 +34,7 @@ fn place() -> Option<POINT> {
 impl Pointer {
     pub fn new() -> Self {
         let now = Instant::now();
-        Self { at: POINT::default(), known: false, since: now, on_bar: false, near: false, held: None, grip: (now, None), carrying: false, dropped: None }
+        Self { at: POINT::default(), known: false, since: now, on_bar: false, near: false, held: None, ear: None, grip: (now, None), carrying: false, dropped: None, told: None }
     }
 
     /// Whether it is somewhere else than at the last step, or its button went down or up on the bar.
@@ -50,9 +52,23 @@ impl Pointer {
         self.carrying || self.dropped.is_some()
     }
 
-    /// Whether that button is at its place now. Tells it once.
-    pub fn arrived(&mut self) -> bool {
-        self.dropped.take_if(|t| t.elapsed() > Duration::from_millis(600)).is_some()
+    /// The taskbar has told of its order.
+    pub fn told(&mut self) {
+        self.told = self.dropped.map(|t| t.elapsed());
+    }
+
+    /// Whether what the taskbar shows counts again. Tells it once. `agreed`: it has every button where ours is. `alike`: or at least in the
+    /// same order. As soon as it has told of another order that is the one, so that the next move begins with it; only what comes right
+    /// after the button was let go may still be from before.
+    pub fn arrived(&mut self, agreed: impl Fn() -> bool, alike: impl Fn() -> bool) -> bool {
+        let ms = Duration::from_millis;
+        let Some(t) = self.dropped.map(|t| t.elapsed()) else { return false };
+        let sure = self.told.is_some_and(|at| at > ms(150) || t > ms(300));
+        let done = sure && !alike() || t > ms(600) && (self.told.is_some() || agreed()) || t > ms(1200);
+        if done {
+            (self.dropped, self.told) = (None, None);
+        }
+        done
     }
 
     /// One look. `pull`: icons can be pulled out.
@@ -70,6 +86,11 @@ impl Pointer {
         let (r, far) = (native::bar_rect(), (150. * dpi) as i32);
         self.near = p.x >= r.left - far && p.x < r.right + far && p.y >= r.top - far && p.y < r.bottom + far;
         self.on_bar = on_bar;
+        // as long as something of ours is there to go with it
+        let ear = self.near && !over.bare() || self.carrying;
+        if ear != self.ear.is_some() {
+            self.ear = ear.then(mouse::Ear::new);
+        }
         if down(VK_LBUTTON) { self.hold(over, ready, pull, dpi) } else { self.release(over, shown); Ok(()) }
     }
 
@@ -77,9 +98,11 @@ impl Pointer {
     fn hold(&mut self, over: &mut Overlay, ready: bool, pull: bool, dpi: f32) -> Result<()> {
         let p = self.at;
         if self.held.is_none() {
-            self.grip = (Instant::now(), if ready && pull && self.on_bar { over.at(p) } else { None });
+            let now = Instant::now();
+            self.held = Some(mouse::press(now).unwrap_or(p));
+            self.grip = (now, if ready && pull && self.on_bar { over.at(self.held.unwrap_or(p)) } else { None });
         }
-        let from = *self.held.get_or_insert(p);
+        let from = self.held.unwrap_or(p);
         if self.grip.1.is_some() && self.loose(from, dpi) {
             if std::mem::take(&mut self.carrying) {
                 over.drop();
@@ -99,7 +122,7 @@ impl Pointer {
         over.press(!self.carrying && !over.pulled() && began);
         if self.carrying {
             over.carry(p);
-            self.dropped = None;
+            (self.dropped, self.told) = (None, None);
         }
         Ok(())
     }
@@ -126,6 +149,10 @@ impl Pointer {
             });
         }
         if std::mem::take(&mut self.carrying) {
+            // where it was let go, not where it is by now
+            if let Some(p) = mouse::release(self.grip.0) {
+                over.carry(p);
+            }
             over.drop();
             self.dropped = Some(Instant::now());
             ring(&[Cue::Row]); // read the new order soon

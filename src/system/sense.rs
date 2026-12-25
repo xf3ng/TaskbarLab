@@ -322,6 +322,9 @@ pub fn sample(tx: Sender<Update>, scale: f32, turn: u64) {
     }
 }
 
+/// How long after a change of the row it is compared once more, ms.
+const CHECK: u64 = 2000;
+
 /// Follows the buttons. Asking for them takes Explorer up to 0.1 s, so that is only done when the row may have changed;
 /// for the rest the picture of the taskbar is enough.
 pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool) -> Result<()> {
@@ -335,13 +338,15 @@ pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool)
     let mut refused = None::<Instant>; // never wait for long: a wrong picture must not stay
     let (mut first, mut given) = (true, false);
     let mut began = Instant::now(); // the last look
+    let (mut checked, mut wrong) = (0u64, 0); // when the row was compared once more after a change, and how often in a row it was another one
     while here().turn.load(Relaxed) == turn {
         if !std::mem::take(&mut first) {
             let took = (began.elapsed().as_millis() as u64).min(200);
             let still = busy.is_none_or(|t| t.elapsed() > Duration::from_millis(300));
             let row = since(&[Cue::Row]);
+            let check = if now() - row > checked && native::at_rest() { CHECK.saturating_sub(row).max(200) } else { u64::MAX };
             if still && since(&CUES) > 500 && now() - here().long.load(Relaxed) > 4000 {
-                sleep(&CUES, now() - 400, if idle() > 60_000 { 15_000 } else if here().glass.load(Relaxed) { if here().screen.is_none() { 1000 } else { minute().min(5000) } } else { 5000 }); // an icon in the tray may change without a word, and there is the clock
+                sleep(&CUES, now() - 400, if idle() > 60_000 { 15_000 } else if here().glass.load(Relaxed) { if here().screen.is_none() { 1000 } else { minute().min(5000) } } else { 5000 }.min(check)); // an icon in the tray may change without a word, and there is the clock
             } else {
                 // Explorer has to draw and to answer for every look. While something is dragged it needs its time for that
                 let ms = if native::held() { 350 } else if row < 900 { 25 } else { 80 };
@@ -364,6 +369,19 @@ pub fn watch(tx: Sender<Update>, scale: f32, turn: u64, known: fn(&str) -> bool)
         }
         if !native::at_rest() {
             continue;
+        }
+        // a click goes to what is really there: some time after every change the row is asked for once more
+        let rung = since(&[Cue::Row]);
+        if rung > CHECK && now() - rung > checked && !native::held() && !layout.apps.is_empty() {
+            checked = now(); // also when it cannot be read: it rings again when it comes back
+            if let Ok(l) = reader.read() {
+                let same = l.apps.len() == layout.apps.len() && l.apps.iter().zip(&layout.apps).all(|(a, b)| a.id == b.id && (a.rect.left - b.rect.left).abs() <= 3 && (a.rect.top - b.rect.top).abs() <= 3);
+                wrong = if same { 0 } else { wrong + 1 };
+                if !same && wrong <= 3 {
+                    log!("the buttons are not where they were thought to be: read again");
+                    ring(&[Cue::Row]);
+                }
+            }
         }
         let bar = native::bar_rect();
         let Some(p) = frame::native(bar).filter(|_| native::at_rest()) else { continue };
