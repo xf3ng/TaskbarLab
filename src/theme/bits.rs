@@ -74,7 +74,7 @@ impl Bits {
         for k in 0..n {
             let side = if n > 1 { k as f32 / (n - 1) as f32 * 2. - 1. } else { 0. };
             let size = (s.size.0 + (s.size.1 - s.size.0) * self.random()) * u;
-            let v = self.cv.sprite(&self.root, &brush.cast()?, size, size)?;
+            let v = self.cv.picture(&self.root, &brush, size)?;
             v.SetCenterPoint(Vector3 { X: size / 2., Y: size / 2., Z: 0. })?;
             let speed = ((side + self.random() - 0.5) * s.wide * u, -s.up * (0.5 + self.random()) * u);
             let turns = if s.turns { 3. + 5. * self.random() } else { 0. };

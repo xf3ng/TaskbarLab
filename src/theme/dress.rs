@@ -110,12 +110,12 @@ impl Dress {
         }
         let hanging = t.hangs.map(|draw| -> Result<Hanging> {
             let n = (HANG * k).round();
-            let v = cv.sprite(&over, &cv.upload(&draw(n as usize * 2))?.cast()?, n, n)?;
+            let v = cv.picture(&over, &cv.upload(&draw(n as usize * 2))?, n)?;
             v.SetCenterPoint(Vector3 { X: n / 2., Y: 0., Z: 0. })?;
             v.SetBorderMode(CompositionBorderMode::Soft)?;
             v.SetOpacity(0.)?;
             // it goes with it
-            let glow = cv.sprite(&v.cast()?, &cv.upload(&super::glow(n as usize))?.cast()?, n, n)?;
+            let glow = cv.picture(&v.cast()?, &cv.upload(&super::glow(n as usize))?, n)?;
             glow.SetOffset(Vector3 { X: 0., Y: LAMP * k - n / 2., Z: 0. })?;
             glow.SetOpacity(0.)?;
             Ok(Hanging { v, n, at: None, to: None, seen: 0., glow, bits: Bits::new(cv, &over)?, over: false })

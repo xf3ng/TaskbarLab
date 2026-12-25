@@ -171,6 +171,15 @@ impl Canvas {
         Ok(v)
     }
 
+    /// A square picture that was uploaded, `n` pixels wide on the screen. Small ones share one big picture on the graphics card, and what
+    /// lay beside this one before is still there: drawn smaller, a bit of that came in at the edge as a thin line. So the outermost, which
+    /// is clear in all of them, is cut off.
+    pub fn picture(&self, to: &ContainerVisual, b: &CompositionSurfaceBrush, n: f32) -> Result<SpriteVisual> {
+        let (v, by) = (self.sprite(to, &b.cast()?, n, n)?, (n * 0.05).min(0.75));
+        v.SetClip(&self.c.CreateInsetClipWithInsets(by, by, by, by)?)?;
+        Ok(v)
+    }
+
     /// A group on top of all that is in `to`.
     pub fn group(&self, to: &ContainerVisual) -> Result<ContainerVisual> {
         let v = self.c.CreateContainerVisual()?;

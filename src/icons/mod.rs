@@ -225,7 +225,7 @@ impl Icons {
                     self.discard(i)?;
                 }
                 let stand = match stand { Some(b) => b, None => Base::new(&self.cv, &self.plates)? };
-                let heap = heap.filter(|_| b.id.starts_with("Appid: ")).map(|(h, more)| heap::Heap::new(self.cv.sprite(&self.body, &h.cast()?, size * more, size * more)?, size * more)).transpose()?;
+                let heap = heap.filter(|_| b.id.starts_with("Appid: ")).map(|(h, more)| heap::Heap::new(self.cv.picture(&self.body, &h, size * more)?, size * more)).transpose()?;
                 self.pieces.push(Piece { key: b.id.clone(), face, area: b.rect, size, plain, swing: 1., layers, heap, told: (false, false), motion, base: Some(stand) });
             }
             if let Some(i) = &b.badge {

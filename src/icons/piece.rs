@@ -84,7 +84,7 @@ impl Piece {
 /// `n` copies of the side under the face, `step` pixels apart.
 pub fn stack(cv: &Canvas, to: &ContainerVisual, face: &CompositionSurfaceBrush, side: &CompositionSurfaceBrush, n: usize, step: f32, s: f32) -> Result<Vec<(SpriteVisual, f32)>> {
     (0..=n).rev().map(|k| {
-        let v = cv.sprite(to, &if k == 0 { face } else { side }.cast()?, s, s)?;
+        let v = cv.picture(to, if k == 0 { face } else { side }, s)?;
         v.SetBorderMode(CompositionBorderMode::Soft)?;
         Ok((v, k as f32 * step))
     }).collect()

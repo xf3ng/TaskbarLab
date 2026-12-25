@@ -84,7 +84,7 @@ impl Hand {
             block(r.left as f32 + if r.left > all.left { m } else { 0. }, r.top as f32 + if r.top > all.top { m } else { 0. }, (r.right - r.left) as f32 - m, (r.bottom - r.top) as f32 - if r.bottom - r.top < all.bottom - all.top { m } else { 0. }, 3.5 * u, &b)?;
             cells.push((z, RECT { left: r.left + x as i32, top: r.top + y as i32, right: r.right + x as i32, bottom: r.bottom + y as i32 }, b));
         }
-        let icon = cv.sprite(&sheet.root, picture, n, n)?;
+        let icon = cv.picture(&sheet.root, &picture.cast()?, n)?;
         icon.SetCenterPoint(Vector3 { X: n / 2., Y: n / 2., Z: 0. })?;
         let strip = (strip, RECT { left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32 });
         let me = Self { key, sheet, screen, area, icon, size: n, place: (shape, v), rect: [0.; 4], seen: (0., 0.), strip, cells, accent, since: Instant::now(), zone: None, landing: None };

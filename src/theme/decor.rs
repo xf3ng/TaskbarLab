@@ -1,10 +1,10 @@
 //! What falls over the taskbar.
 use super::Fall;
-use crate::{canvas::Canvas, image::Image};
+use crate::canvas::Canvas;
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::RECT;
 use windows::core::*;
-use windows_numerics::{Vector2, Vector3};
+use windows_numerics::Vector3;
 
 const EVERY: f32 = 52.; // there is one, along the bar
 
@@ -31,8 +31,7 @@ pub struct Decor {
 impl Decor {
     pub fn new(cv: &Canvas, f: &Fall, (w, h): (f32, f32), scale: f32, light: bool) -> Result<Self> {
         let root = cv.c.CreateContainerVisual()?;
-        let up = |i: &Image| cv.upload(i)?.cast::<CompositionBrush>();
-        let pictures = f.kinds.iter().map(|k| up(&(k.draw)((k.size.1 * scale * 2.).ceil() as usize, light))).collect::<Result<Vec<_>>>()?;
+        let pictures = f.kinds.iter().map(|k| cv.upload(&(k.draw)((k.size.1 * scale * 2.).ceil() as usize, light))).collect::<Result<Vec<_>>>()?;
         // a simple row of numbers that looks random and is the same every time
         let mut seed = 7u32;
         let mut random = || { seed = seed.wrapping_mul(1103515245).wrapping_add(12345); (seed >> 16 & 0x7FFF) as f32 / 32768. };
@@ -42,13 +41,10 @@ impl Decor {
             let k = &f.kinds[i % f.kinds.len()];
             let x = (i as f32 + random()) * EVERY * scale;
             let (n, sway, at, seconds) = (between(k.size, random()) * scale, (random() - 0.5) * 26. * scale, random(), k.slow * (0.8 + 0.4 * random()));
-            let v = cv.c.CreateSpriteVisual()?;
-            v.SetSize(Vector2 { X: n, Y: n })?;
+            let v = cv.picture(&root, &pictures[i % pictures.len()], n)?;
             v.SetCenterPoint(Vector3 { X: n / 2., Y: n / 2., Z: 0. })?;
-            v.SetBrush(&pictures[i % pictures.len()])?;
             v.SetOpacity(between(k.seen, random()))?;
             v.SetIsVisible(false)?;
-            root.Children()?.InsertAtTop(&v)?;
             flakes.push(Flake { v, from: x.min(x + sway), to: x.max(x + sway) + n, shown: false, x, sway, at, seconds, n, turns: (random() - 0.5) * 2., flips: k.flips });
         }
         let mut d = Self { root, flakes, height: h };
