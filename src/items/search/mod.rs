@@ -5,6 +5,7 @@ mod picture;
 pub mod well;
 
 use super::button::{Figure, Mood, Pose};
+use crate::badge::colored;
 use crate::frame::{Picture, app, dpi};
 use crate::{image::Image, items::{SEARCH, shown}, theme::{Theme, gear}};
 use crate::native::Button;
@@ -112,7 +113,7 @@ pub fn upright(r: RECT, bar: RECT, unit: f32) -> RECT {
 impl Picture {
     /// What is in the box whose button is at `r`, on `bg`.
     pub fn search(&self, r: RECT, bg: [u8; 3], light: bool, scale: f32) -> Found {
-        let (mut text, open) = self.inside(self.pill(r, bg).unwrap_or(r), (HIGH * scale).round() as i32, light);
+        let (mut text, open) = self.inside(self.pill(r, bg).unwrap_or(r), bg, (HIGH * scale).round() as i32, light);
         let lens = text.as_mut().and_then(|t| take_lens(t, dpi()));
         Found { text, lens, open }
     }
@@ -138,7 +139,7 @@ impl Picture {
     }
 
     /// What is in the search box at `r`, without the box itself, for a well that is `tall`. The text keeps its size: it would blur.
-    fn inside(&self, r: RECT, tall: i32, light: bool) -> (Option<Side>, bool) {
+    fn inside(&self, r: RECT, bg: [u8; 3], tall: i32, light: bool) -> (Option<Side>, bool) {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let less = ((h - tall) / 2).clamp(0, h / 3);
         let rect = RECT { left: r.left + less, top: r.top + less, right: r.right - less, bottom: r.bottom - less };
@@ -152,8 +153,8 @@ impl Picture {
             let (dx, dy) = ((round - x).max(x - w as f32 + round).max(0.), (round - y).max(y - h as f32 + round).max(0.));
             round - dx.hypot(dy) > 3.2 * dpi()
         };
-        // while the search is open Windows fills the box with a strong colour, and all in it is white
-        let open = own.iter().max().unwrap() - own.iter().min().unwrap() > 60;
+        // while the search is open Windows fills the box with a strong colour, and all in it is white. Not so strong only because the bar is
+        let open = own.iter().max().unwrap() - own.iter().min().unwrap() > 60 && colored(own, bg);
         if !open {
             self.pick(rect, own, own, light, counts, rect, &mut color, &mut ink);
             return (Some(Side { rect, color, ink }), false);
@@ -191,7 +192,7 @@ mod tests {
             let r = p.pill(RECT { left: 10, top: button.0, right: 290, bottom: button.1 }, [217; 3]).unwrap();
             assert!((r.top, r.bottom) == (top, bottom) && r.left.abs_diff(14) < 2 && r.right.abs_diff(286) < 2, "{h}: {r:?}");
             // only the text is left of it
-            let (s, open) = p.inside(r, h * 2 / 3, true);
+            let (s, open) = p.inside(r, [217; 3], h * 2 / 3, true);
             let s = s.unwrap();
             assert!(!open);
             let w = s.rect.right - s.rect.left;
@@ -221,6 +222,38 @@ mod tests {
             let w = (s.rect.right - s.rect.left) as usize;
             let rows: Vec<_> = s.ink.iter().enumerate().filter(|(_, k)| **k > 150).map(|(i, _)| (i % w) as i32 + s.rect.left).collect();
             assert!(!rows.is_empty() && rows.iter().all(|x| (69..131).contains(x)), "only the text, open: {open}");
+        }
+    }
+
+    /// Seen on another computer, whose taskbar was green: the search was taken for open, and our glass stayed on the text.
+    #[test]
+    fn on_a_taskbar_with_a_colour_the_box_is_not_taken_for_open() {
+        crate::bar::enter("a colour".into());
+        set_units(1.5, 1.5);
+        let mix = |a: [u8; 3], b: u8, k: f32| a.map(|a| (a as f32 + (b as f32 - a as f32) * k).round() as u8);
+        // blue, green, red: olive as it was seen, and others; the box is a bit lighter, or much
+        for bg in [[50, 100, 88], [30, 140, 60], [200, 90, 0], [30, 20, 170], [120, 200, 250], [217, 217, 217], [32, 32, 32]] {
+            for (light, more, tone) in [(false, 0.06, 255), (true, 0.7, 20)] {
+                let own = mix(bg, 255, more);
+                let picture = |open: bool| Picture { w: 200, h: 72, px: (0..72i32).flat_map(|y| (0..200i32).flat_map(move |x| {
+                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5 - 36.5);
+                    let e = 22.5 - (25.5 + 22.5 - fx).max(fx - 177.5 + 22.5).max(0.).hypot(fy);
+                    // letters with soft edges
+                    let ink = if (70..130).contains(&x) && (26..46).contains(&y) { [1., 0.6, 0.25, 0.][(x % 4) as usize] } else { 0. };
+                    let filled = if bg[0] > 150 && bg[2] < 50 { [40, 60, 230] } else { [240, 120, 0] };
+                    let [b, g, r] = if e < 0. { bg } else if open { mix(filled, 255, ink) } else { mix(own, tone, ink) };
+                    [b, g, r, 255]
+                })).collect() };
+                let button = RECT { left: 20, top: 0, right: 180, bottom: 72 };
+                let f = picture(false).search(button, bg, light, 1.5);
+                assert!(!f.open, "{bg:?}, light: {light}");
+                let s = f.text.unwrap();
+                assert!(s.color.iter().all(|c| *c == 0), "text is no icon: {bg:?}, light: {light}");
+                let w = (s.rect.right - s.rect.left) as usize;
+                let there: Vec<_> = s.ink.iter().enumerate().filter(|(_, k)| **k > 60).map(|(i, _)| (i % w) as i32 + s.rect.left).collect();
+                assert!(s.ink.iter().any(|k| *k > 200) && there.iter().all(|x| (69..131).contains(x)), "only the text: {bg:?}, light: {light}");
+                assert!(picture(true).search(button, bg, light, 1.5).open, "and it is still seen when it is: {bg:?}, light: {light}");
+            }
         }
     }
 

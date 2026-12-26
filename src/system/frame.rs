@@ -1,5 +1,6 @@
 //! The picture of the native taskbar, its colours, and the tools to read it. What is recognized in it: `badge`, `tray`, `search`.
 //! PrintWindow gives that picture without our overlay and on a plain background instead of the acrylic.
+use crate::badge::colored;
 use crate::bar::here;
 use crate::image::Image;
 use crate::state::{App, State, TONES};
@@ -278,7 +279,8 @@ impl Picture {
             let base = if far(p, own) <= far(p, bg) { own } else { bg };
             (p, base, far(p, base))
         };
-        let strong = |p: [u8; 3]| p.iter().max().unwrap() - p.iter().min().unwrap() > 40;
+        // the edge of a letter on a bar with a colour has some of that, but is no icon
+        let strong = |p: [u8; 3], base: [u8; 3]| p.iter().max().unwrap() - p.iter().min().unwrap() > 40 && colored(p, base);
         // an icon and the text beside it are looked at one by one
         let gap = (3. * dpi()) as i32;
         let mut runs: Vec<(i32, i32)> = vec![];
@@ -292,9 +294,9 @@ impl Picture {
         }
         for (from, to) in runs {
             let (mut there, mut bright) = (0, 0);
-            for (p, _, d) in (from..to).flat_map(|a| (b0..b1).map(move |b| (a, b))).map(|(a, b)| look(a, b)) {
+            for (p, base, d) in (from..to).flat_map(|a| (b0..b1).map(move |b| (a, b))).map(|(a, b)| look(a, b)) {
                 there += (d > 14.) as u32;
-                bright += (d > 14. && strong(p)) as u32;
+                bright += (d > 14. && strong(p, base)) as u32;
             }
             let icon = bright * 8 > there;
             for (a, b) in (from - 1..to + 1).flat_map(|a| (b0..b1).map(move |b| (a, b))) {
@@ -304,7 +306,7 @@ impl Picture {
                     continue;
                 }
                 let i = ((y - rect.top) * w + x - rect.left) as usize;
-                if icon || strong(p) {
+                if icon || strong(p, base) {
                     let k = ((d - 6.) / 26.).min(1.);
                     for c in 0..3 {
                         color[i * 4 + c] = (p[c] as f32 - base[c] as f32 * (1. - k)).clamp(0., 255. * k) as u8;

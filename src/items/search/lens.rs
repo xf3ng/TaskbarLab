@@ -17,7 +17,7 @@ pub struct Lens {
     fill: CompositionColorBrush,
     round: CompositionRoundedRectangleGeometry,
     text: SpriteVisual,
-    rings: [Option<SpriteVisual>; 2], // as the text is, and as the theme has it
+    rings: [Option<SpriteVisual>; 2], // as the text is, and the one that moves, which is also there at rest when a theme has its own
     root: ContainerVisual,
     made: Option<(bool, i32, &'static str)>,
     dark: bool, // the text is
@@ -38,6 +38,11 @@ fn place(p: Option<f32>, open: bool, home: f32, (from, to): (f32, f32), most: f3
         None if open => ((from + to) / 2.).min(most).max(home),
         None => home,
     }
+}
+
+/// How much is seen of the two rings, when it is that far from its rest.
+fn shares(m: f32, themed: bool) -> [f32; 2] {
+    if themed { [0., 1.] } else { [1. - m, m] }
 }
 
 impl Lens {
@@ -86,7 +91,7 @@ impl Lens {
 
     /// One step. `p`: where the pointer is along the box, None = not on it.
     pub fn step(&mut self, p: Option<f32>, open: bool, swift: f32) -> Result<bool> {
-        let Some((_, n, _)) = self.made else { return Ok(false) };
+        let Some((_, n, theme)) = self.made else { return Ok(false) };
         let (was, goal) = ((self.x.at[0], self.more, self.lean), if p.is_some() || open { 1. } else { 0. });
         let most = self.size.0 - self.r * (1. + MORE) - 3.;
         let to = place(p, open, self.home.0, self.span, most);
@@ -115,7 +120,7 @@ impl Lens {
         self.text.SetOpacity(m)?;
         self.text.SetScale(Vector3 { X: z, Y: z, Z: 1. })?;
         self.text.SetOffset(Vector3 { X: r - x * z, Y: r - self.size.1 / 2. * z + (self.size.1 / 2. - y), Z: 0. })?;
-        for (v, seen) in self.rings.iter().flatten().zip([1. - m, m]) {
+        for (v, seen) in self.rings.iter().flatten().zip(shares(m, !theme.is_empty())) {
             let s = k / (1. + MORE);
             v.SetCenterPoint(Vector3 { X: n / 2., Y: n / 2., Z: 0. })?;
             v.SetScale(Vector3 { X: s, Y: s, Z: 1. })?;
@@ -137,5 +142,11 @@ mod tests {
         assert_eq!([at(None, false), at(Some(5.), false), at(Some(55.), false), at(Some(500.), false), at(None, true)], [20., 20., 55., 80., 65.]);
         // a box without any room
         assert_eq!(place(Some(50.), true, 20., (40., 90.), 10.), 20.);
+    }
+
+    #[test]
+    fn a_theme_is_seen_at_rest_too() {
+        assert_eq!((shares(0., true), shares(1., true)), ([0., 1.], [0., 1.]));
+        assert_eq!((shares(0., false), shares(1., false)), ([1., 0.], [0., 1.]));
     }
 }

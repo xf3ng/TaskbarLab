@@ -72,7 +72,8 @@ impl Picture {
         let ring: Vec<[u8; 3]> = (0..8).map(|k| (k as f32 * 0.785).sin_cos()).map(|(s, c)| self.at((x + c * r * 0.72) as i32, (y + s * r * 0.72) as i32)).collect();
         let c = middle_of(&ring);
         let near = |p: &[u8; 3]| (0..3).all(|i| (p[i] as i32 - c[i] as i32).abs() < 40);
-        (c.iter().max().unwrap() - c.iter().min().unwrap() > 60 && ring.iter().filter(|p| near(p)).count() >= 6).then(|| self.disc(x, y, r, r))
+        let bg = self.at((t.rect.left + t.rect.right) / 2 - bar.left, (t.rect.top + t.rect.bottom) / 2 - bar.top - (13. * dpi()) as i32); // above the icon
+        (c.iter().max().unwrap() - c.iter().min().unwrap() > 60 && colored(c, bg) && ring.iter().filter(|p| near(p)).count() >= 6).then(|| self.disc(x, y, r, r))
     }
 
     /// How far a badge really goes, up to `most`: looked for where the icon is not below it.
@@ -113,7 +114,7 @@ impl Picture {
             // next to small icons a badge is only a dot
             let (x, y) = ((cx + 8. * dpi()) as i32, (cy - 9. * dpi()) as i32);
             let c = self.at(x, y);
-            let strong = |p: [u8; 3]| p.iter().max().unwrap() - p.iter().min().unwrap() > 70;
+            let strong = |p: [u8; 3]| p.iter().max().unwrap() - p.iter().min().unwrap() > 70 && colored(p, bg);
             if ![(0, 0), (1, 0), (0, 1), (-1, 0)].iter().all(|(i, j)| strong(self.at(x + i, y + j))) {
                 return None;
             }
@@ -148,8 +149,9 @@ impl Picture {
     }
 }
 
-/// Whether `t` is `bg` with a colour on it, and not only lighter or darker, as below a highlight.
-fn colored(t: [u8; 3], bg: [u8; 3]) -> bool {
+/// Whether `t` is `bg` with a colour on it, and not only lighter or darker, as below a highlight. How strong its colour is says nothing by
+/// itself: Windows can show the whole taskbar in one.
+pub fn colored(t: [u8; 3], bg: [u8; 3]) -> bool {
     let by: [f32; 3] = std::array::from_fn(|c| t[c] as f32 - bg[c] as f32);
     let white = (0..3).map(|c| by[c] / (255. - bg[c] as f32).max(1.)).sum::<f32>() / 3.;
     let black = (0..3).map(|c| -by[c] / (bg[c] as f32).max(1.)).sum::<f32>() / 3.;
@@ -183,6 +185,20 @@ mod tests {
     fn the_system_tells_how_many_windows_there_are() {
         for (name, n) in [("文件资源管理器 - 2 个运行窗口 已固定", 2), ("工作 - Edge - 1 个运行窗口", 1), ("Chrome - 12 running windows pinned", 12), ("Slack 已固定", 0), ("Studio 2026 - pinned", 0), ("", 0)] {
             assert_eq!(windows(name), n, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_taskbar_with_a_colour_is_no_sign_on_a_tray_icon() {
+        crate::bar::enter("a sign".into());
+        set_units(1., 1.);
+        let (bar, t) = (RECT { left: 0, top: 0, right: 40, bottom: 48 }, Button { id: "NotifyItemIcon".into(), name: "a program".into(), rect: RECT { left: 0, top: 0, right: 40, bottom: 48 } });
+        for bg in [[50u8, 100, 88], [30, 140, 60], [200, 90, 0], [217, 217, 217]] {
+            let picture = |sign: bool| Picture { w: 40, h: 48, px: (0..48).flat_map(|y| (0..40).flat_map(move |x| {
+                let [b, g, r] = if sign && (x as f32 - 24.).hypot(y as f32 - 28.) < 5.5 { [40, 30, 220] } else { bg };
+                [b, g, r, 255]
+            })).collect() };
+            assert!(picture(false).sign(&t, bar).is_none() && picture(true).sign(&t, bar).is_some(), "{bg:?}");
         }
     }
 
