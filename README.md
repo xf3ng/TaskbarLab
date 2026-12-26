@@ -6,11 +6,13 @@
 
 <p align="center">English · <a href="README.zh-Hans.md">简体中文</a> · <a href="README.zh-Hant.md">繁體中文</a></p>
 
-The native Windows 11 taskbar, a generation on: glass, a split layout, 3D icons and smooth motion. The taskbar itself keeps running. Its context menus, Start and the tray are still those of Windows, and when the program ends everything is as it was.
+<p align="center"><a href="https://github.com/xf3ng/TaskbarLab/releases/latest"><b>Download the latest version</b></a> · portable, nothing to install</p>
 
-It injects nothing into system processes, changes no system files, needs no administrator rights and never goes online.
+The native Windows 11 taskbar, a generation on: three layouts (native, split and focus), frosted and liquid glass, 3D icons, and festive themes for Christmas and the Lunar New Year. Its context menus, Start and the tray are still those of Windows, and when the program ends everything is as it was.
 
-![Layouts and materials: the whole bar and split, each native, frosted and liquid](docs/materials.en.svg)
+About 25 MB of memory at rest. It injects nothing into system processes, changes no system files, needs no administrator rights and never goes online.
+
+![Five looks: native, split with frosted glass, focus with liquid glass, Christmas, Goat Year](docs/looks.en.svg)
 
 The pictures on this page are drawings. Only the settings window is a screenshot.
 
