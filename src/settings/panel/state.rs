@@ -75,7 +75,7 @@ pub fn step(dt: f32) -> bool {
         let mut to = [0.; WAYS];
         LINES.iter().enumerate().for_each(|(k, row)| to[k] = (ROWS[*row].get)(&c) as f32);
         to[4..].copy_from_slice(&[c.pull as u8 as f32, c.tiles as u8 as f32, s.auto as u8 as f32, words::now() as f32]);
-        s.scene.step(&Look::of(&c), &to, dt)
+        s.scene.step(&Look::of(&c.shown()), &to, dt)
     })
 }
 

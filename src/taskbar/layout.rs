@@ -126,6 +126,9 @@ impl Stage {
     }
 
     pub fn step(&mut self, dt: f32) {
+        if dt >= 1. {
+            return self.arrive();
+        }
         for s in &mut self.slots {
             for m in [&mut s.0, &mut s.1] {
                 m.step(dt, 16., m.loose);

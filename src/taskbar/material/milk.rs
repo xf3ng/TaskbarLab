@@ -3,7 +3,7 @@
 //! pieces the bar has no band, and the capsules stay as they are. Text is dark on the light one and white on the dark one, always.
 use crate::taskbar::{layout::{APPS, INSET, ROUND, grip, pad, pieces}, plan};
 use crate::canvas::{Canvas, Look, PACE, color, ends, soft, step};
-use crate::{desktop::Behind, frame, state::State};
+use crate::{desktop::Behind, frame, light, state::State};
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::RECT;
 use windows::core::*;
@@ -208,7 +208,7 @@ impl Milk {
             self.band.SetOpacity(1. - soft(self.parted))?;
             busy = true;
         }
-        let near = 1. - (-16. * dt * PACE).exp();
+        let near = 1. - (-16. * light::pace(dt) * PACE).exp();
         let (out, round) = (out(look.scale), ROUND * look.scale);
         for (k, (c, r)) in self.caps.iter_mut().zip(g.caps).enumerate() {
             let to = r.map(|r| {

@@ -406,7 +406,7 @@ impl Tiles {
             self.paint()?;
         }
         let to = if self.goal { 1. } else { 0. };
-        let mut busy = self.grown.step(&[to], if self.goal { 15. } else { 24. }, 1., dt * PACE);
+        let mut busy = self.grown.step(&[to], if self.goal { 15. } else { 24. }, 1., light::pace(dt * PACE));
         // the last bit of the way down is not seen any more
         if !self.goal && self.grown.at[0] < 0.02 {
             self.grown = Spring::new([0.]);

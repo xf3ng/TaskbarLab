@@ -156,7 +156,8 @@ struct Session<'a> {
     dpi: f32,
     grip: i32, // how wide the strip for the taskbar's own menu is
     // what is wanted
-    set: Config,
+    chosen: Config,
+    set: Config, // what of that Windows allows
     seen: u64, // which settings these are
     light: bool,
     // what there is to show
@@ -194,7 +195,9 @@ struct Session<'a> {
 impl<'a> Session<'a> {
     fn new(mode: &'a str, turn: u64, first: &native::Layout, screens: &'a mut Screens) -> Result<Self> {
         let mut seen = 0;
-        let set = config::newer(&mut seen).unwrap_or_default();
+        light::look();
+        let chosen = config::newer(&mut seen).unwrap_or_default();
+        let set = chosen.shown();
         let tray = native::hwnd();
         let dpi = unsafe { tray.map_or(1.0, |h| GetDpiForWindow(h) as f32 / 96.0) };
         let scale = native::unit(first.bar, dpi);
@@ -225,7 +228,7 @@ impl<'a> Session<'a> {
         here().inset.store(0, Relaxed);
         let now = Instant::now();
         Ok(Self {
-            mode, screens, tray, home: first.bar, scale, dpi, grip: (20.0 * scale) as i32, set, seen, light, news, shown: None, later: None, colors: None, tinted: false, over, follow: Follow::new(), stage, pointer: Pointer::new(),
+            mode, screens, tray, home: first.bar, scale, dpi, grip: (20.0 * scale) as i32, chosen, set, seen, light, news, shown: None, later: None, colors: None, tinted: false, over, follow: Follow::new(), stage, pointer: Pointer::new(),
             ready: false, rested: false, shaped: false, open: true, covering: false, full: false, away: false, sliding: false, resized: None, resets: 0,
             began: now, tick: now, looked: now, checked: now, task_view: TaskView::new(), tiles: None, lamps: now, fell: now,
         })
@@ -341,7 +344,7 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Light or dark, and the accent colour of Windows.
+    /// Light or dark, the accent colour of Windows, and what effects it is to have.
     fn relight(&mut self) -> Result<()> {
         if !here().theme.swap(false, Relaxed) {
             return Ok(());
@@ -353,6 +356,16 @@ impl<'a> Session<'a> {
             self.show()?;
         }
         self.over.accent(light::accent(self.light));
+        light::look();
+        let set = self.chosen.shown();
+        if set != self.set {
+            log!("effects in Windows: seen through {}, moving {}", !light::solid(), !light::still());
+            self.set = set;
+            self.dress()?;
+        }
+        if here().screen.is_none() {
+            panel::redraw(); // it says so
+        }
         Ok(())
     }
 
@@ -363,7 +376,7 @@ impl<'a> Session<'a> {
             config::publish(new);
         }
         let Some(new) = config::newer(&mut self.seen) else { return Ok(()) };
-        self.set = new;
+        (self.set, self.chosen) = (new.shown(), new);
         let began = Instant::now();
         self.dress()?;
         log!("the new look took {} ms", began.elapsed().as_millis());
@@ -534,7 +547,7 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         if !self.stage.resting() || std::mem::take(&mut self.shaped) {
-            self.stage.step(dt * PACE);
+            self.stage.step(light::pace(dt * PACE));
             here().inset.store(self.stage.inset(), Relaxed);
             self.unfold()?;
             self.open = false;
@@ -648,7 +661,7 @@ impl<'a> Session<'a> {
         loop {
             let dt = last.elapsed().as_secs_f32().min(0.05);
             last = Instant::now();
-            self.stage.step(dt * PACE);
+            self.stage.step(light::pace(dt * PACE));
             self.unfold()?;
             let busy = self.over.tick(None, dt)?;
             if !busy && self.stage.resting() || began.elapsed() > Duration::from_millis(2000) {

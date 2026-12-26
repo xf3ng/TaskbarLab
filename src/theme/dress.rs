@@ -5,6 +5,7 @@ use super::board::Board;
 use super::bits::Bits;
 use super::{ABOVE, Cover, GILT, HANG, Piece, Theme, fire::SPARK};
 use crate::canvas::{Canvas, Look, PACE, soft, step};
+use crate::light;
 use crate::taskbar::layout::{INSET, ROUND};
 use windows::Foundation::TimeSpan;
 use windows::UI::Composition::*;
@@ -192,7 +193,7 @@ impl Dress {
                 busy = true;
             }
             if let Some(t) = h.to.filter(|_| h.at != h.to) {
-                let near = 1. - (-22. * dt * PACE).exp();
+                let near = 1. - (-22. * light::pace(dt) * PACE).exp();
                 let go = |a: f32, b: f32| if (b - a).abs() < 0.3 { b } else { a + (b - a) * near };
                 let (x, y) = h.at.filter(|_| h.seen > 0.3).map_or(t, |a| (go(a.0, t.0), go(a.1, t.1)));
                 h.at = Some((x, y));
@@ -234,6 +235,9 @@ impl Dress {
 
     /// Somebody pulls at it: it jerks, swings far, and its light flares up.
     pub fn knock(&mut self) -> Result<()> {
+        if light::still() {
+            return Ok(());
+        }
         self.swing(17., 3.6)?;
         let (k, base) = (self.k, self.base());
         let Some(h) = &mut self.hanging else { return Ok(()) };
@@ -259,6 +263,9 @@ impl Dress {
 
     /// What hangs swings as far as the wind goes, and at night its light flickers up with it.
     pub fn stir(&self) -> Result<()> {
+        if light::still() {
+            return Ok(());
+        }
         let (far, base) = (self.air.map_or(8., |a| a.far), self.base());
         if let Some(h) = self.hanging.as_ref().filter(|_| base > 0.) {
             let a = self.over.Compositor()?.CreateScalarKeyFrameAnimation()?;
@@ -273,7 +280,7 @@ impl Dress {
 
     /// So many degrees at first, and to rest after so many seconds. Windows does that by itself: nothing here has to stay awake for it.
     fn swing(&self, far: f32, seconds: f32) -> Result<()> {
-        let Some(h) = &self.hanging else { return Ok(()) };
+        let Some(h) = self.hanging.as_ref().filter(|_| !light::still()) else { return Ok(()) };
         let a = self.over.Compositor()?.CreateScalarKeyFrameAnimation()?;
         for k in 0..=24 {
             let t = k as f32 / 24.;

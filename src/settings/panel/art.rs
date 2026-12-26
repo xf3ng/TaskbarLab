@@ -67,8 +67,9 @@ impl Art {
             let mut r = RECT::default();
             GetClientRect(h, &mut r)?;
             let to = factory.CreateHwndRenderTarget(
-                &D2D1_RENDER_TARGET_PROPERTIES { dpiX: 96., dpiY: 96., ..Default::default() },
-                &D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: h, pixelSize: D2D_SIZE_U { width: r.right.max(1) as u32, height: r.bottom.max(1) as u32 }, presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY },
+                // without the graphics card, whose driver takes a lot of memory for such a small window
+                &D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE, dpiX: 96., dpiY: 96., ..Default::default() },
+                &D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: h, pixelSize: D2D_SIZE_U { width: r.right.max(1) as u32, height: r.bottom.max(1) as u32 }, presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY | D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS },
             )?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let (font, locale) = words::font();

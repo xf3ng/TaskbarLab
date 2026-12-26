@@ -327,7 +327,7 @@ impl Overlay {
     /// The taskbar has jumped to another edge: what is still here sinks into the edge it was at. True until it has.
     pub fn sink(&mut self, dt: f32) -> Result<bool> {
         self.strip.visible(false);
-        let t = (self.leave.unwrap_or(0.) + dt / 0.24).min(1.);
+        let t = (self.leave.unwrap_or(0.) + light::pace(dt) / 0.24).min(1.);
         self.leave = Some(t);
         let (m, at) = (native::screen(), self.look.at);
         let (w, h) = ((at.right - at.left) as f32, (at.bottom - at.top) as f32);

@@ -10,6 +10,7 @@ pub struct Beat {
     pub calm: f32, // 0 = the pointer rushes past, 1 = it takes its time
     pub pressed: bool,
     pub ours: bool, // our icons are seen, and not those of the system, which move by themselves
+    pub still: bool, // nothing is to move: whatever goes somewhere else is there at once, and only its light answers to the pointer
 }
 
 impl Beat {
@@ -81,7 +82,7 @@ impl Motion {
 
     /// Whether it answers to the mouse and to its windows. A flat one does so too, only less (see `piece`).
     pub fn lively(&self, b: &Beat) -> bool {
-        self.rise.1 > 0. || b.ours
+        !b.still && (self.rise.1 > 0. || b.ours)
     }
 
     /// One step. True when it has to be drawn anew.
@@ -136,7 +137,7 @@ impl Motion {
             moved = true;
         }
         // it turns towards the pointer
-        let want = b.p.filter(|_| h.over && up).map_or((0., 0.), |p| {
+        let want = b.p.filter(|_| h.over && up && !b.still).map_or((0., 0.), |p| {
             let f = |v: i32, a: i32, z: i32| ((v - a) as f32 / (z - a) as f32 * 2. - 1.).clamp(-1., 1.);
             (f(p.x, area.left, area.right) * b.calm, f(p.y, area.top, area.bottom) * b.calm)
         });
@@ -156,7 +157,7 @@ mod tests {
 
     const AREA: RECT = RECT { left: 0, top: 0, right: 44, bottom: 48 };
     fn beat(pressed: bool, p: Option<POINT>) -> Beat {
-        Beat { p, dt: 0.007, calm: 1., pressed, ours: true }
+        Beat { p, dt: 0.007, calm: 1., pressed, ours: true, still: false }
     }
     fn run(m: &mut Motion, b: &Beat, n: usize) -> usize {
         let h = Hand { over: b.over(&AREA), held: false, carried: false };
@@ -205,5 +206,16 @@ mod tests {
         assert!(run(&mut m, &beat(true, p), 400) < 300);
         assert_eq!((m.dip, m.tilt), ((0.8, 0.), (0., 0.)), "it gives way but does not turn");
         assert!(run(&mut m, &beat(false, None), 400) < 300 && (m.hop, m.dip) == ((0., 0.), (0., 0.)));
+    }
+
+    #[test]
+    fn without_animations_it_is_there_at_once_and_keeps_still_under_the_pointer() {
+        let (mut m, area) = (Motion::new((10., 10.), 0., (0., 1., 0.2)), RECT { left: 0, top: 0, right: 40, bottom: 40 });
+        let p = Some(POINT { x: 5, y: 30 });
+        let b = Beat { still: true, dt: 1., ..beat(true, p) };
+        m.go((90., 10.));
+        (0..3).for_each(|_| _ = m.step(&b, &Hand { over: true, held: false, carried: false }, &area, true));
+        assert_eq!((m.at, m.seen, m.rise.0, m.hop, m.dip, m.tilt), ((90., 10.), 1., 1., (0., 0.), (0., 0.), (0., 0.)));
+        assert!(!m.step(&b, &Hand { over: true, held: false, carried: false }, &area, true), "it rests");
     }
 }

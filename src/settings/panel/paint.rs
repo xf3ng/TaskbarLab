@@ -1,6 +1,6 @@
 //! How the window looks: one little picture of the taskbar, the two choices that count most with a drawing each, and the others as lines.
 use super::{art::{Art, GROUND, more, rect, tone}, place::{self, *}, rows::*, scene::{Look, WAYS}, state::{S, Spot, config}, view};
-use crate::settings::words::T;
+use crate::settings::words::{T, wide};
 use std::rc::Rc;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -15,10 +15,11 @@ struct Painter {
     time: f32,
 }
 
-pub fn paint(h: HWND) -> Result<()> {
-    let art = match S.with_borrow(|s| s.art.clone()).filter(|a| a.fits()) {
-        Some(a) => a,
-        None => Rc::new(Art::new(h)?),
+/// `part`: only the picture, all else is there and has not changed.
+pub fn paint(h: HWND, part: bool) -> Result<()> {
+    let (art, part) = match S.with_borrow(|s| s.art.clone()).filter(|a| a.fits()) {
+        Some(a) => (a, part),
+        None => (Rc::new(Art::new(h)?), false),
     };
     S.with_borrow_mut(|s| s.art = Some(art.clone()));
     let (hot, focus, open) = S.with_borrow(|s| (s.hot, s.focus, s.more));
@@ -28,7 +29,15 @@ pub fn paint(h: HWND) -> Result<()> {
         art.to.SetDpi(96. * k, 96. * k);
         art.to.BeginDraw();
         art.to.SetTransform(&Matrix3x2 { M11: 1., M12: 0., M21: 0., M22: 1., M31: x, M32: y });
-        art.to.Clear(Some(&tone(GROUND[!art.light as usize])));
+        let ground = tone(GROUND[!art.light as usize]);
+        if part && !open {
+            art.clip(AROUND, || {
+                art.to.Clear(Some(&ground));
+                p.picture();
+            });
+            return art.to.EndDraw(None, None);
+        }
+        art.to.Clear(Some(&ground));
         if open {
             p.rest();
         } else {
@@ -120,7 +129,11 @@ impl Painter {
     fn tiles(&self) {
         let (a, now) = (&*self.a, config());
         for (n, row) in MAIN.into_iter().enumerate() {
-            a.write(ROWS[row].label.say(), &a.bold, false, head(n, false), &a.text);
+            let h = head(n, false);
+            a.write(ROWS[row].label.say(), &a.bold, false, h, &a.text);
+            if let Some(why) = off(row) {
+                a.write(why.say(), &a.small, false, D2D_RECT_F { left: h.right - wide(why.say(), 12.) - 3., ..h }, &a.dim);
+            }
             let names = (ROWS[row].names)();
             for (k, name) in names.iter().enumerate() {
                 let (r, on) = (tile(n, k, names.len()), (ROWS[row].get)(&now) == k);
@@ -171,7 +184,12 @@ impl Painter {
         for (k, row) in LINES.into_iter().enumerate() {
             let r = line(k);
             a.rule(r.left, r.right, r.top);
-            a.write(ROWS[row].label.say(), &a.body, false, r, &a.text);
+            if let Some(why) = off(row) {
+                a.write(ROWS[row].label.say(), &a.body, false, D2D_RECT_F { top: r.top + 4., bottom: r.top + 25., ..r }, &a.text);
+                a.write(why.say(), &a.small, false, D2D_RECT_F { top: r.top + 23., bottom: r.top + 42., ..r }, &a.dim);
+            } else {
+                a.write(ROWS[row].label.say(), &a.body, false, r, &a.text);
+            }
             let names: Vec<_> = (ROWS[row].names)().into_iter().map(T::say).collect();
             self.slider(&names, |at| place::name(k, at), self.ways[k], |c| Spot::Choice(row, c));
         }

@@ -52,6 +52,7 @@ There are two halves: the **taskbar** is the ground, and the **icons** stand on 
 - **Other screens**: taskbars on other screens look the same. Which apps, widgets and clock they show is up to Windows
 - **Settings**: click the icon in the tray. Changes work at once
 - **Simple settings**: a little picture shows the taskbar with all that is chosen, and the real one changes with every click. Layout and material come first, the rest is a line each, and what is seldom wanted is behind **More**. Drag an edge of the window to make it larger or smaller
+- **Effects as set in Windows**: with **Animation effects** off everything is in its place at once and only fades, nothing swings or falls. With **Transparency effects** off the material is that of Windows. What you chose is kept and comes back with the switch
 - **Defaults**: at the first start everything looks as Windows has it. What you change lasts until the program ends. To have it at every start, click **Keep** at the foot of the settings; **Undo** goes back to what was kept. **Restore** behind **More** brings back the look of Windows
 - **Language**: simplified Chinese, traditional Chinese and English. By default that of Windows
 
@@ -121,7 +122,7 @@ The defaults are in `settings.ini` next to the program. `session.ini` holds what
 - The places of the native buttons are read with UI Automation. `SetWindowRgn` cuts away the empty parts
 - Everything is drawn on a click-through window owned by the taskbar, with Windows Composition. Every click goes to the native taskbar below. An icon you drag is moved by Windows; ours goes along at once and takes the order of Windows when it is let go
 - While the pointer is near a taskbar, Windows tells the program where the button of the mouse goes down and up (raw input, of the mouse only). Nothing is held back or changed, and no keys are read
-- While glass covers all of it, the native taskbar is made invisible, but keeps its place and takes the clicks. A small second process waits for the first one to end and then restores the taskbar, whatever the reason. A program that hangs is ended after about 20 seconds
+- While glass covers all of it, the native taskbar is made invisible, but keeps its place and takes the clicks. A small second process waits for the first one to end and then restores the taskbar, whatever the reason, “End process tree” in the Task Manager included. A program that hangs is ended after about 20 seconds
 - No screenshots in a loop: notifications of Windows tell when something has changed
 - One process looks after the taskbars of all screens, with a thread for each
 
@@ -139,7 +140,9 @@ The defaults are in `settings.ini` next to the program. `session.ini` holds what
 
 **A new theme** is an entry in `THEMES` in `src/theme/mod.rs`; what the magnifying glass and the windows of Task View wear is in `src/theme/gear.rs`. **A new language** is another field of `T` in `src/settings/words.rs`; the compiler then shows every text that is missing. The drawings on this page are made by `node tools/pictures.js docs`.
 
-## Graphics load
+## Memory and graphics load
+
+About 25 MB of memory at rest with one screen, and about 10 MB more while the settings are open. Pictures are handed to Windows without loading the driver of the graphics card, which alone would take more than the whole program.
 
 The program itself needs next to nothing. What falls makes Windows draw the desktop again at every step, which counts for the “Desktop Window Manager”. It is limited to about 10 steps a second and stops in full screen, on the lock screen and after a minute without input. Set **Falling** to **Off** to save that.
 

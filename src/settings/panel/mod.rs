@@ -17,16 +17,16 @@ mod rows;
 mod scene;
 mod state;
 
-pub use state::{change, config, init, take};
+pub use state::{change, config, init, redraw, take};
 
 use super::{menu, words::T};
 use crate::{config as settings, light};
 use input::{key, press};
 use paint::paint;
-use place::{SIZE, hit};
-use state::{S, redraw};
+use place::{AROUND, SIZE, hit};
+use state::S;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::{Dwm::*, Gdi::*};
+use windows::Win32::Graphics::{Direct2D::Common::D2D_RECT_F, Dwm::*, Gdi::*};
 use windows::Win32::System::{Com::{CLSCTX_INPROC_SERVER, CoCreateInstance}, LibraryLoader::GetModuleHandleW};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::{Input::KeyboardAndMouse::{GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_SHIFT}, Shell::{ITaskbarList, TaskbarList}};
@@ -42,9 +42,14 @@ pub fn step(dt: f32) -> bool {
     if S.with_borrow(|s| s.hwnd.is_none()) {
         return false;
     }
-    let busy = state::step(dt);
-    if busy || runs() {
+    let busy = state::step(light::pace(dt));
+    if busy {
         redraw();
+    } else if runs() {
+        // the rest of the window stays as it is
+        if let Some(h) = S.with_borrow(|s| s.hwnd) {
+            let _ = unsafe { InvalidateRect(Some(h), Some(&pixels(h, AROUND)), false) };
+        }
     }
     busy
 }
@@ -54,7 +59,7 @@ pub fn runs() -> bool {
     if !S.with_borrow(|s| s.hwnd).is_some_and(|h| unsafe { !IsIconic(h).as_bool() }) {
         return false;
     }
-    S.with_borrow(|s| !s.more && s.config.as_ref().is_some_and(|c| c.falling > 0))
+    S.with_borrow(|s| !s.more && s.config.as_ref().is_some_and(|c| c.shown().falling > 0))
 }
 
 /// Pixels per unit of the layout, and how far that is moved to be in the middle.
@@ -63,6 +68,12 @@ fn view(h: HWND) -> (f32, f32, f32) {
     let _ = unsafe { GetClientRect(h, &mut r) };
     let k = (r.right as f32 / SIZE.0).min(r.bottom as f32 / SIZE.1).max(0.3);
     (k, (r.right as f32 / k - SIZE.0) / 2., (r.bottom as f32 / k - SIZE.1) / 2.)
+}
+
+/// Where something in the window is, in its pixels.
+fn pixels(h: HWND, r: D2D_RECT_F) -> RECT {
+    let (k, x, y) = view(h);
+    RECT { left: ((r.left + x) * k).floor() as i32, top: ((r.top + y) * k).floor() as i32, right: ((r.right + x) * k).ceil() as i32, bottom: ((r.bottom + y) * k).ceil() as i32 }
 }
 
 /// How much larger the window is than what is in it.
@@ -189,7 +200,11 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     };
     match m {
         WM_PAINT => {
-            if let Err(e) = paint(h) {
+            // only what falls has moved: then it is enough to paint the picture
+            let (mut now, all) = (RECT::default(), pixels(h, AROUND));
+            let _ = unsafe { GetUpdateRect(h, Some(&mut now), false) };
+            let part = now.left >= all.left && now.top >= all.top && now.right <= all.right && now.bottom <= all.bottom;
+            if let Err(e) = paint(h, part) {
                 eprintln!("settings: {e}");
                 S.with_borrow_mut(|s| s.art = None);
             }

@@ -1,6 +1,8 @@
 //! A second, tiny process that only waits for the first one to end. Whatever ends that, also the Task Manager, the taskbar gets its look
 //! and its shape back: while ours covers it the system's own cannot be seen (see `shape::veil`), and must not stay that way. A
 //! program that hangs is ended after a while.
+//!
+//! It is started by a third one that ends at once. So nobody is its parent, and "End process tree" in the Task Manager does not reach it.
 use crate::{menu, shape};
 use std::os::windows::process::CommandExt;
 use std::sync::Once;
@@ -13,11 +15,23 @@ pub fn start() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let me = std::process::id().to_string();
-        let r = std::env::current_exe().and_then(|e| std::process::Command::new(e).args(["guard", &me]).creation_flags(0x0800_0000).spawn());
-        if let Err(e) = r {
-            log!("ERROR nobody looks after the taskbar: {e}");
-        }
+        go(&["guard", &me, APART]);
     });
+}
+
+/// What the one in between is told.
+pub const APART: &str = "apart";
+
+/// What that one does.
+pub fn hand_on(pid: u32) {
+    go(&["guard", &pid.to_string()]);
+}
+
+fn go(args: &[&str]) {
+    let r = std::env::current_exe().and_then(|e| std::process::Command::new(e).args(args).creation_flags(0x0800_0000).spawn());
+    if let Err(e) = r {
+        log!("ERROR nobody looks after the taskbar: {e}");
+    }
 }
 
 /// What that process does.

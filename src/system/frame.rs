@@ -125,6 +125,11 @@ pub(super) fn middle_of(c: &[[u8; 3]]) -> [u8; 3] {
     c[c.len() / 2]
 }
 
+/// Each one as most of those around it are.
+fn smooth(c: &[[u8; 3]]) -> Vec<[u8; 3]> {
+    (0..c.len()).map(|i| middle_of(&c[i.saturating_sub(2)..(i + 3).min(c.len())])).collect()
+}
+
 pub fn colors(bar: RECT, scale: f32) -> Option<Colors> {
     let (w, h) = (bar.right - bar.left, bar.bottom - bar.top);
     if w <= 0 || h <= 0 {
@@ -134,7 +139,8 @@ pub fn colors(bar: RECT, scale: f32) -> Option<Colors> {
     // a theme hangs along the upper edge
     let decor = wide && here().decor.load(Relaxed);
     let rim = rim(scale) + here().inset.load(Relaxed);
-    let rows = rows(thick, rim, here().inset.load(Relaxed) > 0, decor, marks_last(wide));
+    let piece = here().inset.load(Relaxed) > 0;
+    let rows = rows(thick, rim, piece, decor, marks_last(wide));
     let p = paint(if wide { long } else { 2 }, if wide { 2 } else { long }, |dc| unsafe {
         let s = GetDC(None);
         let ok = rows.iter().enumerate().all(|(i, at)| {
@@ -147,8 +153,8 @@ pub fn colors(bar: RECT, scale: f32) -> Option<Colors> {
     Some(Colors {
         ground: [0, 1].map(|r| {
             let raw: Vec<_> = (0..=long / STEP).map(|i| if wide { p.at(i * STEP, r) } else { p.at(r, i * STEP) }).collect();
-            // what falls in front of one place does not count
-            if decor { (0..raw.len()).map(|i| middle_of(&raw[i.saturating_sub(2)..(i + 3).min(raw.len())])).collect() } else { raw }
+            // what falls in front of one place does not count, nor a badge: the line across a piece is low enough to meet one
+            if decor || piece { smooth(&raw) } else { raw }
         }),
     })
 }
@@ -350,6 +356,15 @@ impl Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_badge_does_not_colour_the_ground_behind_it() {
+        let ground = |k: usize| [200 + k as u8, 210 + k as u8, 215 + k as u8];
+        for (at, wide) in (0..20).flat_map(|k| [(k, 1), (k, 2)]) {
+            let line: Vec<_> = (0..20).map(|k| if (at..at + wide).contains(&k) { [16, 124, 16] } else { ground(k) }).collect();
+            assert!(smooth(&line).iter().enumerate().all(|(k, c)| (0..3).all(|n| c[n].abs_diff(ground(k)[n]) <= 3) || k + 2 >= 20 || k < 2), "{at}, {wide}");
+        }
+    }
 
     #[test]
     fn colours_are_never_read_off_our_own_ground() {

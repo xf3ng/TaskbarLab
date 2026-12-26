@@ -17,6 +17,9 @@ pub fn rect(l: f32, t: f32, w: f32, h: f32) -> D2D_RECT_F {
 /// The little picture of the taskbar.
 pub const PICTURE: D2D_RECT_F = D2D_RECT_F { left: SIDE, top: 8., right: SIDE + SPAN, bottom: 112. };
 
+/// The picture with a bit of the ground around it: what is painted when nothing else has changed.
+pub const AROUND: D2D_RECT_F = D2D_RECT_F { left: SIDE - 4., top: 4., right: SIDE + SPAN + 4., bottom: 116. };
+
 /// The heading over the choices of a main row, or that of the other page (0 there).
 pub fn head(k: usize, more: bool) -> D2D_RECT_F {
     rect(SIDE, if more { 6. } else { 124. + k as f32 * 120. }, SPAN, 26.)
@@ -169,5 +172,11 @@ mod tests {
         let (a, b, half) = (name(2, 0.), name(2, 1.), name(2, 0.5));
         assert!((a.right - b.left).abs() < 0.01 && half.left > a.left && half.left < b.left && half.right > a.right && half.right < b.right);
         assert_eq!(name(2, 7.).right, SIDE + SPAN, "and never past the last");
+    }
+
+    #[test]
+    fn what_is_painted_with_the_picture_alone_touches_nothing_else() {
+        assert!(AROUND.left < PICTURE.left && AROUND.top < PICTURE.top && AROUND.right > PICTURE.right && AROUND.bottom > PICTURE.bottom);
+        assert!(AROUND.bottom <= head(0, false).top && AROUND.left >= 0. && AROUND.right <= SIZE.0);
     }
 }

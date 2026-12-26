@@ -2,6 +2,7 @@
 //! until the program ends.
 use super::words::{LANG_KEYS, T};
 use crate::taskbar::plan::PLANS;
+use crate::light;
 use crate::theme::{FLAKES, Fall, PETALS, THEMES, Theme};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -62,6 +63,16 @@ impl Config {
             2 => Some(&PETALS),
             _ => None,
         }
+    }
+
+    /// What of it can be shown: Windows may be set to have nothing that is seen through, or nothing that moves by itself.
+    fn allowed(&self, solid: bool, still: bool) -> Self {
+        Self { glass: if solid { 0 } else { self.glass }, falling: if still { 0 } else { self.falling }, ..self.clone() }
+    }
+
+    /// The same as Windows is set now.
+    pub fn shown(&self) -> Self {
+        self.allowed(light::solid(), light::still())
     }
 
     /// What is to be there at a start. None = this is the first one.
@@ -175,6 +186,15 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_switches_of_windows_for_effects_come_first_and_the_choice_is_kept() {
+        let c = Config { layout: 2, glass: MILK, falling: 1, theme: 1, ..Config::default() };
+        assert_eq!(c.allowed(false, false), c);
+        assert_eq!(c.allowed(true, false), Config { glass: 0, ..c.clone() });
+        assert_eq!(c.allowed(false, true), Config { falling: 0, ..c.clone() });
+        assert_eq!((c.glass, c.falling), (MILK, 1));
+    }
 
     #[test]
     fn settings_come_back_as_they_were_written() {

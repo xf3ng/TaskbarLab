@@ -63,7 +63,12 @@ fn main() -> Result<()> {
         bar::enter(name);
     }
     if mode == "guard" {
-        session::guard::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0));
+        let pid = args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0);
+        if args.get(2).is_some_and(|a| a == session::guard::APART) {
+            session::guard::hand_on(pid);
+        } else {
+            session::guard::run(pid);
+        }
         return Ok(());
     }
     if mode == "restore" {
@@ -120,6 +125,7 @@ fn main() -> Result<()> {
     let kept = kept.unwrap_or_default();
     // after a crash it goes on with what was there
     let set = if crashes > 0 { config::Config::last() } else { None }.unwrap_or_else(|| kept.clone());
+    light::look();
     panel::init(set.clone(), kept.clone());
     config::publish(set);
     let menu = menu::Menu::new()?;

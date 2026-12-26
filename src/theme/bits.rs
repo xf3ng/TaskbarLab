@@ -1,6 +1,7 @@
 //! Small things that fly off and are gone in a moment: crumbs of snow, sparks, scraps of paper.
 use crate::canvas::Canvas;
 use crate::image::Image;
+use crate::light;
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::RECT;
 use windows::core::*;
@@ -71,6 +72,9 @@ impl Bits {
 
     /// The same, but they come to lie at a height and stay there for most of their life.
     pub fn strew(&mut self, s: &'static Stuff, n: usize, at: (f32, f32), reach: f32, u: f32, floor: Option<f32>) -> Result<()> {
+        if light::still() {
+            return Ok(());
+        }
         if !self.brushes.iter().any(|b| b.0 == s.key) {
             self.brushes.push((s.key, self.cv.upload(&(s.draw)((s.size.1 * u * 2.).ceil() as usize))?));
         }

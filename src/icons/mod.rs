@@ -19,7 +19,7 @@ mod state;
 mod wears;
 
 use crate::canvas::{Canvas, Look};
-use crate::{config::MERGED, desktop::Behind, frame, image::Image, items::{self, Items}, state::{Mark, State}};
+use crate::{config::MERGED, desktop::Behind, frame, image::Image, items::{self, Items}, light, state::{Mark, State}};
 use crate::theme::{CRUMB, bits::Bits, fire::{EMBER, FLASHES, SCRAP, SMOKE, SPARK}};
 use hand::{order, pulled};
 use icon::{motion::{Beat, Hand, Motion}, picture, piece::{DEPTH, Piece, stack}};
@@ -320,7 +320,8 @@ impl Icons {
         self.pace.0 = p;
         let pace = self.pace.1 / frame::dpi();
         let calm = 1. - ((pace - 200.) / 1000.).clamp(0., 1.);
-        let beat = Beat { p, dt, calm, pressed: self.pressed, ours: !look.bare() };
+        let dt = light::pace(dt);
+        let beat = Beat { p, dt, calm, pressed: self.pressed, ours: !look.bare(), still: light::still() };
         if let Some(d) = &mut self.drag {
             d.zoom += (if d.held { 1.1 } else { 1. } - d.zoom) * beat.near();
         }

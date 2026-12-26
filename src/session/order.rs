@@ -47,14 +47,15 @@ mod tests {
         reach: bool,
         veiled: (bool, f32), // and since when, s
         time: f32,
+        still: bool, // Windows is to show no animations
     }
 
     impl Bar {
         /// One that has had this look for long.
-        fn with(want: (usize, usize)) -> Self {
+        fn with(want: (usize, usize), still: bool) -> Self {
             let mut on = state(true);
             on.apps = vec![app(600, 1300)];
-            let mut b = Self { want: (0, 0), plan: 0, stage: Stage::new(on.bar, 1.), on, sides: Sides([1.; 3]), flow: Flow::default(), cover: 0., behind: 1., shaped: false, sent: 9, reach: false, veiled: (false, -1.), time: 0. };
+            let mut b = Self { want: (0, 0), plan: 0, stage: Stage::new(on.bar, 1.), on, sides: Sides([1.; 3]), flow: Flow::default(), cover: 0., behind: 1., shaped: false, sent: 9, reach: false, veiled: (false, -1.), time: 0., still };
             b.stage.aim(&b.on, true);
             b.stage.arrive();
             b.turn(want);
@@ -85,7 +86,7 @@ mod tests {
             self.time += TICK;
             self.go();
             if !self.stage.resting() || std::mem::take(&mut self.shaped) {
-                self.stage.step(TICK * PACE);
+                self.stage.step(if self.still { 1. } else { TICK * PACE });
                 self.sent = 0;
             } else {
                 self.sent += 1;
@@ -132,8 +133,8 @@ mod tests {
     #[test]
     fn from_every_look_to_every_other_there_is_no_flash() {
         crate::bar::enter("an order of looks".into());
-        for (a, b) in looks().flat_map(|a| looks().map(move |b| (a, b))) {
-            let (mut bar, what) = (Bar::with(a), format!("{a:?} to {b:?}"));
+        for (a, b, still) in looks().flat_map(|a| looks().flat_map(move |b| [(a, b, false), (a, b, true)])) {
+            let (mut bar, what) = (Bar::with(a, still), format!("{a:?} to {b:?}, still: {still}"));
             bar.time = 0.;
             bar.veiled.1 = -1.;
             bar.turn(b);
@@ -150,10 +151,10 @@ mod tests {
     fn nor_when_one_thinks_better_of_it_on_the_way() {
         crate::bar::enter("another mind".into());
         for (a, b) in looks().flat_map(|a| looks().map(move |b| (a, b))) {
-            let start = Bar::with(a);
+            let start = Bar::with(a, false);
             for (k, ms) in [40, 110, 180, 260, 350].into_iter().enumerate() {
                 let c = looks().nth((a.0 * 5 + a.1 * 3 + b.0 * 7 + b.1 + k * 2) % 9).unwrap();
-                let (mut bar, what) = (Bar { on: start.on.clone(), ..Bar::with(a) }, format!("{a:?} to {b:?}, after {ms} ms to {c:?}"));
+                let (mut bar, what) = (Bar { on: start.on.clone(), ..Bar::with(a, k % 2 == 1) }, format!("{a:?} to {b:?}, after {ms} ms to {c:?}"));
                 (bar.time, bar.veiled.1) = (0., -1.);
                 bar.turn(b);
                 while !bar.there() || bar.want != c {

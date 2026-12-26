@@ -217,12 +217,19 @@ impl Canvas {
     }
 }
 
-/// The graphics card. Composition draws with it on threads of its own, so it has to take care of who is next; without that
-/// the driver gets mixed up now and then and ends the program.
+/// What takes our pictures over to Windows. That is all it does: they are painted before, and moved, mixed and shown by the compositor, on the
+/// graphics card in any case. So it is the one that Windows brings along, without the card: the driver of that alone took more memory
+/// than the whole program. The card is only for a computer on which the other one does not start.
 fn device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    device_of(D3D_DRIVER_TYPE_WARP).or_else(|_| device_of(D3D_DRIVER_TYPE_HARDWARE))
+}
+
+/// Composition uses it on threads of its own, so it has to take care of who is next; without that a driver gets mixed up now and then and ends
+/// the program.
+fn device_of(kind: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let (mut device, mut context) = (None, None);
     unsafe {
-        D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
+        D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
         let (device, context) = (device.unwrap(), context.unwrap());
         let _ = context.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
         Ok((device, context))

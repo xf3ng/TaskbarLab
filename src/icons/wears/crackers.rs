@@ -3,6 +3,7 @@
 use crate::canvas::{Canvas, color, step};
 use crate::image::Image;
 use crate::items::spring::Spring;
+use crate::light;
 use crate::theme::fire::{self, BOX};
 use std::time::{Duration, Instant};
 use windows::UI::Composition::*;
@@ -75,7 +76,7 @@ impl Rope {
 
     /// The wind, or a bang beside it, comes in `after` seconds.
     pub fn blow(&mut self, after: f32, far: f32) {
-        if self.left > 0. {
+        if self.left > 0. && !light::still() {
             self.gust = Some((after, far));
         }
     }
@@ -144,13 +145,16 @@ impl Rope {
                 self.gust = None;
             }
         }
-        if self.left > 0. {
+        if self.left > 0. && !light::still() {
             now.moved |= self.root.step(&[0.], 9., 0.17, dt);
             let mut to = [self.root.at[0]; MOST];
             to[1..].copy_from_slice(&self.late.at[..MOST - 1]);
             now.moved |= self.late.step(&to, 22., 0.7, dt);
         } else {
-            (self.root, self.late, self.gust, self.fuse, self.lit) = (Spring::new([0.]), Spring::new([0.; MOST]), None, 1., 0.);
+            (self.root, self.late, self.gust) = (Spring::new([0.]), Spring::new([0.; MOST]), None);
+            if self.left <= 0. {
+                (self.fuse, self.lit) = (1., 0.);
+            }
         }
         now
     }

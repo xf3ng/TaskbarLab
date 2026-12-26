@@ -1,6 +1,6 @@
 //! What there is to choose, as data. Another setting is another row here and a place in one of the lists: where it is, how it is drawn and what a
 //! click does follows from that.
-use crate::{config::{Config, FALLS, GLASS, MARKS}, settings::words::T, taskbar::plan::PLANS, theme::THEMES};
+use crate::{config::{Config, FALLS, GLASS, MARKS}, light, settings::words::T, taskbar::plan::PLANS, theme::THEMES};
 
 pub struct Row {
     pub label: T,
@@ -32,6 +32,15 @@ pub static ROWS: [Row; 8] = [
     Row { label: T("拖出落位", "拖出定位", "Drag to snap"), hint: T("图标拖到屏幕一边，窗口就落在那里", "圖示拖到螢幕一邊，視窗就落在那裡", "Pull an icon to a side of the screen"), names: SWITCH, get: |c| c.pull as usize, set: |c, k| c.pull = k == 1 },
     Row { label: T("快捷方块", "快捷方塊", "Quick tiles"), hint: T("点应用右边的小圆点，或按 Ctrl+Alt+Q", "點應用右邊的小圓點，或按 Ctrl+Alt+Q", "The dots beside the apps, or Ctrl+Alt+Q"), names: SWITCH, get: |c| c.tiles as usize, set: |c, k| c.tiles = k == 1 },
 ];
+
+/// Why something that is chosen cannot be seen, said beside it: Windows is set that way.
+pub fn off(row: usize) -> Option<T> {
+    match row {
+        GLASSES if light::solid() => Some(T("Windows 已关闭透明效果", "Windows 已關閉透明效果", "Transparency is off in Windows")),
+        FALL if light::still() => Some(T("Windows 已关闭动画", "Windows 已關閉動畫", "Off in Windows")),
+        _ => None,
+    }
+}
 
 /// What counts most has a picture for each choice, the others are a line each.
 pub const MAIN: [usize; 2] = [LAYOUT, GLASSES];
