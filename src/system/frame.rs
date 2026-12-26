@@ -203,10 +203,18 @@ impl Picture {
         })
     }
 
+    /// What is behind the icon of a button, taken close to it. The highlight grows out of the middle when an app is opened: further out there
+    /// is still the bar, and all of the highlight would be taken for a part of the icon. The upper right may hold a badge.
+    fn beside(&self, r: RECT) -> [u8; 3] {
+        let ((x, y), d) = (((r.left + r.right) / 2, (r.top + r.bottom) / 2), (13.5 * dpi()).round() as i32);
+        let (d, near) = (d.min((r.right - r.left) / 2 - 1).min((r.bottom - r.top) / 2 - 1), (6. * dpi()) as i32);
+        middle_of(&[(-d, -near), (-d, 0), (-d, near), (d, 0), (d, near), (-near, -d), (0, -d)].map(|(a, b)| self.at(x + a, y + b)))
+    }
+
     /// Takes the icon of the button `r` as it is and puts it into the picture `out` of the place `at`. All that is inside its outline
     /// belongs to it, in whatever colour: also a white that is hardly to be told from the bar.
     pub fn whole(&self, r: RECT, out: &mut [u8], at: RECT) {
-        let own = self.around(r);
+        let own = self.beside(r);
         // a highlight ends further out
         let (x, y, m) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2, (12. * dpi()) as i32);
         let r = RECT { left: (x - m).max(r.left).max(0), top: (y - m).max(r.top).max(0), right: (x + m).min(r.right).min(self.w), bottom: (y + m).min(r.bottom).min(self.h) };
@@ -350,6 +358,23 @@ mod tests {
             assert_eq!(rows(72, 10, true, decor, false), [61; 2]);
         }
         assert_eq!((rows(72, 4, false, false, true), rows(72, 4, false, true, true)), ([4, 67], [67, 67]));
+    }
+
+    /// The button of an app that has just been opened, seen on another computer: a white square was left behind the icon.
+    #[test]
+    fn a_highlight_that_is_still_growing_is_no_part_of_the_icon() {
+        crate::bar::enter("growing".into());
+        set_units(1., 1.);
+        // an icon like a bird: a cross of blue. The highlight reaches 15 pixels from the middle so far, of 20
+        let px = (0..48).flat_map(|y| (0..44).flat_map(move |x| {
+            let (dx, dy) = ((x as i32 - 22).abs(), (y as i32 - 24).abs());
+            if dx.max(dy) < 11 && dx.min(dy) < 4 { [255, 90, 0, 255] } else if dx.max(dy) <= 15 { [238, 238, 238, 255] } else { [217, 217, 217, 255] }
+        })).collect();
+        let at = RECT { left: 0, top: 0, right: 44, bottom: 48 };
+        let mut out = vec![0u8; 44 * 48 * 4];
+        Picture { px, w: 44, h: 48 }.whole(at, &mut out, at);
+        let there = |x: usize, y: usize| out[(y * 44 + x) * 4 + 3];
+        assert_eq!((there(22, 24), there(22, 15), there(14, 16), there(30, 32)), (255, 255, 0, 0));
     }
 
     #[test]

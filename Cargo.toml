@@ -1,6 +1,6 @@
 [package]
 name = "taskbar-lab"
-version = "0.23.3"
+version = "0.26.1"
 edition = "2024"
 rust-version = "1.88"
 description = "NextGen Taskbar for Windows 11: glass, a split layout, 3D icons, festive themes"
@@ -39,10 +39,14 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",

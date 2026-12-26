@@ -60,8 +60,12 @@ fn menu(h: HWND) {
         add(MF_STRING, 1, T("设置", "設定", "Settings"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         add(tick(c.depth), 2, T("立体图标", "立體圖示", "3D icons"));
-        add(tick(c.trim), 3, T("分段布局", "分段佈局", "Split layout"));
+        add(tick(c.layout > 0), 3, T("分段布局", "分段佈局", "Split layout"));
+        if c.tiles {
+            add(MF_STRING, 8, T("快捷方块", "快捷方塊", "Quick tiles"));
+        }
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        add(MF_STRING, 9, T("任务管理器", "工作管理員", "Task Manager"));
         add(MF_STRING, 5, T("Windows 任务栏设置", "Windows 工作列設定", "Windows taskbar settings"));
         add(MF_STRING, 7, T("打开日志", "開啟記錄檔", "Open log"));
         add(MF_STRING, 6, T("退出", "結束", "Quit"));
@@ -74,12 +78,21 @@ fn menu(h: HWND) {
         match pick.0 {
             1 => panel::open(),
             2 => panel::change(|c| c.depth = !c.depth),
-            3 => panel::change(|c| c.trim = !c.trim),
+            3 => panel::change(|c| c.layout = if c.layout > 0 { 0 } else { crate::taskbar::plan::SPLIT }),
             5 => _ = ShellExecuteW(None, w!("open"), w!("ms-settings:taskbar"), None, None, SW_SHOWNORMAL),
             6 => bar::quit(),
+            8 => crate::tiles::toggle(),
+            9 => _ = ShellExecuteW(None, w!("open"), w!("taskmgr.exe"), None, None, SW_SHOWNORMAL),
             7 => _ = ShellExecuteW(None, w!("open"), w!("notepad.exe"), &HSTRING::from(crate::log::path().as_os_str()), None, SW_SHOWNORMAL),
             _ => {}
         }
+    }
+}
+
+/// The menu at the pointer, from somewhere else on this thread.
+pub fn show() {
+    if let Ok(h) = unsafe { FindWindowW(CLASS, None) } {
+        menu(h);
     }
 }
 

@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "taskbar-lab"
-version = "0.23.3"
+version = "0.26.1"
 dependencies = [
  "windows",
  "windows-core",

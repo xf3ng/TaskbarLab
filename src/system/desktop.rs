@@ -2,7 +2,8 @@
 use crate::{bar::here, frame, native};
 use std::sync::atomic::Ordering::Relaxed;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect};
+use windows::Win32::Graphics::Gdi::{COLOR_BACKGROUND, GetSysColor};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect, SPI_GETDESKWALLPAPER, SystemParametersInfoW};
 use windows::core::*;
 
 /// How far the picture reaches beyond the taskbar: the edges bend in what is beside them.
@@ -16,9 +17,19 @@ pub struct Behind {
     pub px: Vec<[u8; 3]>, // blue, green, red, a little softer than it is
 }
 
+/// The colour of a desktop for which no picture is set. Blue, green, red.
+fn colour() -> Option<[u8; 3]> {
+    let mut path = [0u16; 520];
+    unsafe {
+        SystemParametersInfoW(SPI_GETDESKWALLPAPER, path.len() as u32, Some(path.as_mut_ptr() as _), Default::default()).ok()?;
+        let [r, g, b, _] = GetSysColor(COLOR_BACKGROUND).to_le_bytes();
+        (path[0] == 0).then_some([b, g, r])
+    }
+}
+
 impl Behind {
-    /// Takes it from the desktop window itself, whatever lies over it. That takes some 50 ms.
-    pub fn take(bar: RECT) -> Option<Self> {
+    /// Takes it from the desktop window itself, whatever lies over it. That takes some 50 ms. `sure`: it is taken as it is, also when all is black.
+    pub fn take(bar: RECT, sure: bool) -> Option<Self> {
         let m = native::screen();
         // beyond the edge of the screen it goes on as in a mirror, so what is needed may reach further in than the pane does
         let near = RECT { left: (bar.left - PAD).max(m.left), top: (bar.top - PAD).max(m.top), right: (bar.right + PAD).min(m.right), bottom: (bar.bottom + PAD).min(m.bottom) };
@@ -30,14 +41,18 @@ impl Behind {
         };
         let (w, h) = (bar.right - bar.left + 2 * PAD, bar.bottom - bar.top + 2 * PAD);
         let fold = |v: i32, a: i32, b: i32| if v < a { 2 * a - v } else if v >= b { 2 * b - 1 - v } else { v }.clamp(a, b - 1);
-        let px: Vec<[u8; 3]> = (0..w * h).map(|i| {
+        let mut px: Vec<[u8; 3]> = (0..w * h).map(|i| {
             let (x, y) = (fold(bar.left - PAD + i % w, m.left, m.right) - near.left, fold(bar.top - PAD + i / w, m.top, m.bottom) - near.top);
             let k = ((y.clamp(0, p.h - 1) * p.w + x.clamp(0, p.w - 1)) * 4) as usize;
             [p.px[k], p.px[k + 1], p.px[k + 2]]
         }).collect();
-        // nothing was drawn
+        // nothing was drawn, or it is black
         if px.iter().all(|p| *p == [0; 3]) {
-            return None;
+            match colour() {
+                Some(c) => px.fill(c),
+                None if !sure => return None,
+                None => {}
+            }
         }
         Some(Self { w, h, px }.soft((1.35 * f32::from_bits(here().dpi.load(Relaxed))).round() as i32))
     }
@@ -70,6 +85,11 @@ impl Behind {
         self
     }
 
+    /// The colour of all of it, when it has only one.
+    pub fn plain(&self) -> Option<[u8; 3]> {
+        self.px.first().copied().filter(|c| self.px.iter().all(|p| p == c))
+    }
+
     /// The mean colour of a part, in the coordinates of the taskbar. Blue, green, red.
     pub fn mean(&self, r: RECT) -> [f32; 3] {
         let (mut sum, mut n) = ([0f32; 3], 0f32);
@@ -86,6 +106,15 @@ impl Behind {
     /// How bright it is, 0 to 255.
     pub fn bright(&self) -> f32 {
         self.px.iter().step_by(37).map(|p| 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.3 * p[2] as f32).sum::<f32>() / self.px.len().div_ceil(37) as f32
+    }
+
+    /// How restless a part of it is, 0 = something thin can be read on it, 1 = hardly.
+    pub fn rough(&self, r: RECT) -> f32 {
+        let grey = |p: [u8; 3]| 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.3 * p[2] as f32;
+        let all: Vec<f32> = (r.top..r.bottom).step_by(2).flat_map(|y| (r.left..r.right).step_by(2).map(move |x| (x, y))).map(|(x, y)| grey(self.pixel(x, y))).collect();
+        let mean = all.iter().sum::<f32>() / all.len().max(1) as f32;
+        let by = (all.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / all.len().max(1) as f32).sqrt();
+        ((by - 14.) / 24.).clamp(0., 1.)
     }
 
     /// Whether a part of it is so light that what lies on it has to be dark.
@@ -115,5 +144,19 @@ impl Behind {
     /// How big the taskbar is that it was taken for.
     pub fn size(&self) -> (i32, i32) {
         (self.w - 2 * PAD, self.h - 2 * PAD)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_colour_is_told_from_a_picture_also_when_it_is_black() {
+        let (w, h) = (100 + 2 * PAD, 40 + 2 * PAD);
+        let of = |f: fn(i32) -> [u8; 3]| Behind { w, h, px: (0..w * h).map(f).collect() }.soft(2).plain();
+        assert_eq!(of(|_| [0; 3]), Some([0; 3]));
+        assert_eq!(of(|_| [120, 60, 10]), Some([120, 60, 10]));
+        assert_eq!(of(|i| [(i % 200) as u8; 3]), None);
     }
 }

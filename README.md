@@ -21,9 +21,9 @@ There are two halves: the **taskbar** is the ground, and the **icons** stand on 
 ### Taskbar
 
 - Which edge the taskbar is at, and whether icons are centred, is up to the settings of Windows. The program follows
-- **Layout: Native / Split**: native is the whole bar. Split cuts it into the widgets, the apps and the tray and keeps only what is used
+- **Layout: Native / Split / Focus**: native is the whole bar. Split cuts it into the widgets, the apps and the tray and keeps only what is used. Focus is the same without the frames beside the apps: the weather and the tray lie on the wallpaper itself, and their glass only comes with the pointer. With all three materials, and it goes along when the wallpaper becomes another picture, a plain colour, a slide show or Spotlight
 - **Material: Native / Frosted / Liquid**
-  - Liquid glass shows the wallpaper, bent and lit at the edges. The text and signs of the widgets and the tray are those of Windows, in black or white depending on the wallpaper
+  - Liquid glass shows the wallpaper, bent and lit at the edges, with a trace of white in the light mode of Windows and of smoke in the dark one. The text and signs of the widgets and the tray are those of Windows, in black or white depending on how light the glass is there
   - Frosted glass keeps only the colours of the wallpaper. Widgets, apps and tray lie in a capsule each. Text follows the light or dark mode of Windows and can be read over any wallpaper
 - **Festive themes**
   - Christmas: snow along the upper edge, frost in the glass, a hat on the Start button. Snow lies on the icons of apps that are not in use. It shakes under the pointer, falls off when the app is opened, and gathers again later. Task View is three firs under the snow, whose lights blink under the pointer
@@ -32,28 +32,30 @@ There are two halves: the **taskbar** is the ground, and the **icons** stand on 
 
 ### Icons
 
-- **Icons: Native / 3D**: 3D takes the icon of every app, gives it thickness and light, and tilts it towards the pointer. Badges stay
+- **Icons: Flat / 3D**: 3D takes the icon of every app, gives it thickness and light, and tilts it towards the pointer. Badges stay
 
   ![Icons: flat, with thickness, jumping under the pointer, giving way when pressed](docs/icons.en.svg)
 
 - **Motion**: icons jump under the pointer and give way when pressed. Pace and height need no setting: they follow the pointer. Move slowly and an icon jumps all the way, rush past and it stays still
 - **Search and Task View**: a magnifying glass goes with the pointer along the text of the search box and makes it larger; the windows of Task View fan out under the pointer and lie side by side while it is open
 - **Drag to snap**: pull an icon from the taskbar to a side or a corner of the screen, and its window snaps there. An app that is not running is started and put there. Drop it on the taskbar or press Esc to cancel. Windows that run as administrator cannot be moved
-- **App state: Native / Merged**
+- **Quick tiles**: once switched on in the settings, a click on the six dots beside the apps, or Ctrl+Alt+Q, lets six tiles grow out of the taskbar: the IP address (a click copies it), the space left on the drive of Windows, the program that takes the most memory, AppData, temp files and startup apps. With the keyboard use 1 to 6, or the arrows and Enter; Esc closes them. While they are closed nothing is looked up, and nothing is ever sent. Only on the main screen with a taskbar that lies; the dots are there in the split layout, in the long one use the keys or the tray menu
+- **App in use: Native / Merged**
   - Native: the marks of Windows as they are
   - Merged: the icon of the app in front stands on a tab that comes down from its window. Other running apps have a grey dot. Under the pointer a tab slides out, with a second one behind it when the app has more than one window
   - Messages and the progress of a copy light up in either case
 
-  ![App state: native on the left, merged on the right](docs/states.en.svg)
+  ![App in use: native on the left, merged on the right](docs/states.en.svg)
 
 ### More
 
 - **Other screens**: taskbars on other screens look the same. Which apps, widgets and clock they show is up to Windows
 - **Settings**: click the icon in the tray. Changes work at once
-- **Defaults**: at the first start everything looks as Windows has it. What you change lasts until the program ends. To have something at every start, click **Keep** behind its name, or **Save all** at the bottom. **Restore** goes back to your defaults, **All native** to the look of Windows
+- **Simple settings**: a little picture shows the taskbar with all that is chosen, and the real one changes with every click. Layout and material come first, the rest is a line each, and what is seldom wanted is behind **More**. Drag an edge of the window to make it larger or smaller
+- **Defaults**: at the first start everything looks as Windows has it. What you change lasts until the program ends. To have it at every start, click **Keep** at the foot of the settings; **Undo** goes back to what was kept. **Restore** behind **More** brings back the look of Windows
 - **Language**: simplified Chinese, traditional Chinese and English. By default that of Windows
 
-  <img src="docs/settings.en.png" width="460" alt="The settings window">
+  <img src="docs/settings.en.png" width="340" alt="The settings window">
 
 ## Requirements
 
@@ -128,11 +130,12 @@ The defaults are in `settings.ini` next to the program. `session.ini` holds what
 | The bar: layout, glass, what lies on it | `taskbar/` |
 | The icons: pictures, motion, state, snow and firecrackers | `icons/` |
 | What Windows itself puts there: search, Task View, widgets | `items/` |
+| The quick tiles: what they say, how they look | `tiles/` |
 | Themes and what falls | `theme/` |
 | Reading the native taskbar, one file for each thing on it: `row.rs`, `badge.rs`, `tray.rs`; cutting and restoring it: `shape.rs` | `system/` |
 | The settings window, the tray menu, languages (`words.rs`) | `settings/` |
 | The main loop, the pointer, other screens, the guard | `session/` |
-| The window and the drawing tools | `overlay.rs`, `canvas.rs`, `skin.rs` |
+| The window and the drawing tools | `overlay.rs`, `canvas.rs` |
 
 **A new theme** is an entry in `THEMES` in `src/theme/mod.rs`; what the magnifying glass and the windows of Task View wear is in `src/theme/gear.rs`. **A new language** is another field of `T` in `src/settings/words.rs`; the compiler then shows every text that is missing. The drawings on this page are made by `node tools/pictures.js docs`.
 

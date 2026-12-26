@@ -33,6 +33,7 @@ pub struct Bar {
     pub busy: Mutex<()>,
     pub round: AtomicI32, // the radius of a piece that rests
     pub inset: AtomicI32, // how much lower than the bar the pieces are, at every side
+    pub plan: AtomicUsize, // which layout it has: `taskbar/plan`
     pub tail: AtomicI32,  // the room for what a theme hangs there, in logical pixels
     pub asked: AtomicU64, // the number of the last shape
     pub done: AtomicU64,  // of the last one Explorer has taken
@@ -53,7 +54,8 @@ pub struct Bar {
     pub cover: AtomicBool,
     pub uncovered: AtomicU64, // ms
     pub narrow: AtomicBool,   // the width of the buttons has changed
-    pub glass: AtomicBool,    // the desktop behind the taskbar is wanted
+    pub glass: AtomicBool,    // the desktop behind the taskbar is wanted, and what the widgets and the tray show
+    pub bare: AtomicBool,     // for that alone: the material is that of Windows, only the frames beside the apps are to go
     pub papers: AtomicU64,    // when it may have changed, ms
     pub front: AtomicBool,    // another window has come to the front
     pub dragged: AtomicBool,  // a window is being moved: it may be behind the taskbar

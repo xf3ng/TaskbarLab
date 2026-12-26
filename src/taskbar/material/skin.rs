@@ -16,7 +16,7 @@ pub struct Skin {
     kind: Kind,
     light: bool, // what lies on it is dark
     paper: bool, // the windows of programs are light
-    pub low: bool, // it is lower than the bar: a capsule of milk always is, and every piece
+    pub low: bool, // it is lower than the bar
 }
 
 /// How a tab is made: it begins as a piece of the window and has to stand out from the bar.
@@ -30,7 +30,7 @@ pub struct Paper {
 impl Skin {
     pub fn of(look: &Look) -> Self {
         let kind = if !look.glass { Kind::Native } else if look.config.glass == MILK { Kind::Milk } else { Kind::Clear };
-        Self { kind, light: look.lit, paper: look.paper, low: kind == Kind::Milk || look.config.trim }
+        Self { kind, light: look.lit, paper: look.paper, low: look.low }
     }
 
     /// Whether every thing on it has to be told from the bit of wallpaper right behind it.

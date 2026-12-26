@@ -1,6 +1,7 @@
 //! What the user can change. settings.ini next to the program keeps what is to be there at every start; whatever else is changed lasts
 //! until the program ends.
 use super::words::{LANG_KEYS, T};
+use crate::taskbar::plan::PLANS;
 use crate::theme::{FLAKES, Fall, PETALS, THEMES, Theme};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -26,22 +27,23 @@ pub const MERGED: usize = 1;
 #[derive(Clone, PartialEq, Debug)]
 pub struct Config {
     // the taskbar
-    pub trim: bool,   // three pieces without the empty parts instead of the whole bar
+    pub layout: usize, // the place in PLANS
     pub glass: usize, // its material, the place in GLASS
     // the icons
     pub depth: bool,  // 2.5D instead of flat
     pub mark: usize,  // what tells their state, the place in MARKS
     pub pull: bool,   // one that is pulled out brings its window to a place on the screen
+    pub tiles: bool,  // the dots at the end of the row open six tiles
     // both
     pub theme: usize, // 0 = none, else the place in THEMES plus one
     pub falling: usize, // the place in FALLS
-    pub lang: usize, // the place in LANGS
+    pub lang: usize, // the place in LANG_KEYS
 }
 
 /// All as Windows has it: whatever is different is for the user to say.
 impl Default for Config {
     fn default() -> Self {
-        Self { depth: false, trim: false, glass: 0, mark: NATIVE, pull: false, theme: 0, falling: 0, lang: 0 }
+        Self { depth: false, layout: 0, glass: 0, mark: NATIVE, pull: false, tiles: false, theme: 0, falling: 0, lang: 0 }
     }
 }
 
@@ -80,11 +82,12 @@ impl Config {
             let (on, n) = (v.trim() == "1", v.trim().parse::<f32>().ok().filter(|n| n.is_finite()).unwrap_or(1.));
             match k.trim() {
                 "depth" => c.depth = on,
-                "trim" => c.trim = on,
+                "trim" => c.layout = (n.max(0.) as usize).min(PLANS.len() - 1),
                 "glass" => c.glass = GLASS_KEYS[(n.max(0.) as usize).min(GLASS.len() - 1)],
                 // there were lamps once, which came close to those of Windows
                 "mark" => c.mark = if matches!(v.trim(), "native" | "win11" | "lamps" | "1") { NATIVE } else { MERGED },
                 "pull" => c.pull = on,
+                "tiles" => c.tiles = on,
                 "theme" => c.theme = THEMES.iter().position(|t| t.key == v.trim()).map_or(0, |i| i + 1),
                 // it was a number once, and 1 went with the theme
                 "falling" => c.falling = match v.trim() { "2" => 1, "3" => 2, v => FALL_KEYS.iter().position(|k| *k == v).unwrap_or(0) },
@@ -97,7 +100,7 @@ impl Config {
 
     fn text(&self) -> String {
         let b = |v: bool| v as u8;
-        format!("depth={}\ntrim={}\nglass={}\nmark={}\npull={}\ntheme={}\nfalling={}\nlang={}\n", b(self.depth), b(self.trim), GLASS_KEYS[self.glass], MARK_KEYS[self.mark], b(self.pull), self.theme().map_or("none", |t| t.key), FALL_KEYS[self.falling], LANG_KEYS[self.lang])
+        format!("depth={}\ntrim={}\nglass={}\nmark={}\npull={}\ntiles={}\ntheme={}\nfalling={}\nlang={}\n", b(self.depth), self.layout, GLASS_KEYS[self.glass], MARK_KEYS[self.mark], b(self.pull), b(self.tiles), self.theme().map_or("none", |t| t.key), FALL_KEYS[self.falling], LANG_KEYS[self.lang])
     }
 
     /// From now on it starts like this.
@@ -175,7 +178,7 @@ mod tests {
 
     #[test]
     fn settings_come_back_as_they_were_written() {
-        let c = Config { depth: true, trim: true, glass: MILK, mark: MERGED, pull: true, theme: 1, falling: 2, lang: 2 };
+        let c = Config { depth: true, layout: 2, glass: MILK, mark: MERGED, pull: true, tiles: true, theme: 1, falling: 2, lang: 2 };
         assert_eq!(Config::read(&c.text()), c);
         assert_eq!(Config::read(&Config::default().text()), Config::default());
         assert_eq!((Config::read(""), Config::default().glass, Config::default().mark), (Config::default(), 0, NATIVE), "as Windows has it");

@@ -49,9 +49,9 @@ impl Layer {
         Ok(Self { parts: [one()?, one()?, one()?], ends, narrow: 88. * k, wide, from: (c.from * k).round(), high: h as f32 })
     }
 
-    fn put(&self, rects: &[RECT], above: f32) -> Result<()> {
+    fn put(&self, rects: &[(RECT, f32)], above: f32) -> Result<()> {
         for (i, [middle, left, right]) in self.parts.iter().enumerate() {
-            let r = rects.get(i).copied().unwrap_or_default();
+            let (r, seen) = rects.get(i).copied().unwrap_or_default();
             let (a, w) = (r.left as f32, (r.right - r.left) as f32);
             let end = self.wide.min((w / 2.).floor());
             let y = r.top as f32 - above;
@@ -61,6 +61,7 @@ impl Layer {
             for (v, x, w) in [(middle, a + self.from, w - 2. * self.from), (left, a, end), (right, a + w - end, end)] {
                 v.SetOffset(Vector3 { X: x, Y: y, Z: 0. })?;
                 v.SetSize(Vector2 { X: w.max(0.), Y: if w > 0. { self.high } else { 0. } })?;
+                v.SetOpacity(soft(seen))?;
             }
         }
         Ok(())
@@ -108,7 +109,7 @@ pub struct Dress {
     k: f32,
     pub made: Made,
     air: Option<Air>,
-    at: Vec<RECT>,
+    at: Vec<(RECT, f32)>, // the pieces, and how much of each is seen
     seen: f32,
     goal: f32,
 }
@@ -153,19 +154,24 @@ impl Dress {
         }
     }
 
+    /// Whether nothing of it is seen any more.
+    pub fn gone(&self) -> bool {
+        self.goal == 0. && self.seen == 0.
+    }
+
     pub fn leave(&mut self) {
         self.goal = 0.;
     }
 
     /// One step. `rects`: the pieces as they are on the screen now. True while something moves.
-    pub fn step(&mut self, rects: Vec<RECT>, dt: f32) -> Result<bool> {
+    pub fn step(&mut self, rects: Vec<(RECT, f32)>, dt: f32) -> Result<bool> {
         let mut busy = false;
         if rects != self.at {
             for l in &self.layers {
                 l.put(&rects, self.above)?;
             }
             if let Some((h, x)) = self.hanging.as_ref().and_then(|h| Some((h, h.to.or(h.at)?.0 as i32))) {
-                rects.iter().find(|r| r.left <= x && x < r.right).map_or(Ok(()), |r| h.bits.fence(*r, self.made.1.0))?;
+                rects.iter().map(|r| r.0).find(|r| r.left <= x && x < r.right).map_or(Ok(()), |r| h.bits.fence(r, self.made.1.0))?;
             }
             self.at = rects;
             busy = true;

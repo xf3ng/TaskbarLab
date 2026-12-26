@@ -1,20 +1,26 @@
 //! The taskbar without its icons, from the bottom up:
 //!
+//!   plan      the layouts there are, as data: what each of the others looks up
 //!   layout    the long bar or its three pieces, and the way from one to the other
-//!   material  the taskbar's own, or glass: clear, or milky (`milk`)
+//!   material  what it is made of: each makes what the layout says in its own way
+//!   sides     when there is glass below the widgets and the tray
+//!   grip      the six dots behind the apps
 //!   content   what the widgets and the tray show, when glass covers the system's own
 pub mod content;
+mod grip;
 pub mod layout;
 pub mod material;
-pub mod milk;
+pub mod plan;
+pub mod sides;
 
-use crate::canvas::{Canvas, Look, PACE, color, ends, step};
-use crate::{config::MILK, desktop::Behind, frame::{self, Colors}, state::State};
+use crate::canvas::{Canvas, Look, PACE, color, ends};
+use crate::sense::{Cue, ring};
+use crate::{desktop::Behind, frame::{self, Colors}, state::State};
 use layout::APPS;
 use windows::UI::Composition::*;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::core::*;
-use windows_numerics::{Vector2, Vector3};
+use windows_numerics::Vector2;
 
 /// The background of the whole bar as a picture, shown where the apps are.
 struct Ground {
@@ -27,17 +33,6 @@ struct Ground {
 struct Edge {
     shapes: [(CompositionRoundedRectangleGeometry, CompositionSpriteShape); 3],
     stops: Vec<CompositionColorGradientStop>,
-}
-
-/// Six dots on the strip of taskbar that stays free for its own menu.
-struct Grip {
-    dots: Vec<(SpriteVisual, f32, f32)>, // and how far from the middle
-    lit: bool,
-    at: (f32, f32),
-    to: (f32, f32),
-    seen: f32,
-    goal: f32,
-    fresh: bool,
 }
 
 pub struct Strip {
@@ -54,28 +49,29 @@ pub struct Strip {
     bent: f32,         // the radius of their corners
     unrest: [f32; 3],  // how much they move
     material: material::Material,
+    sides: sides::Sides,
     content: content::Content,
-    grip: Grip,
+    grip: grip::Grip,
 }
 
 impl Strip {
-    pub fn new(cv: &Canvas, root: &ContainerVisual, skin: &ContainerVisual) -> Result<Self> {
+    pub fn new(cv: &Canvas, root: &ContainerVisual, skin: &ContainerVisual, on: HWND) -> Result<Self> {
         let (glass, tint) = (cv.group(skin)?, cv.group(skin)?);
         Ok(Self {
             cv: cv.clone(), root: root.clone(), skin: skin.clone(), tint, colors: Colors::default(), ground: None, edge: None, span: (0, 0), read: vec![], slots: Default::default(), bent: 0., unrest: [0.; 3],
-            material: material::Material::new(cv, &glass)?,
+            material: material::Material::new(cv, &glass, on)?,
+            sides: sides::Sides([1.; 3]),
             content: content::Content::new(cv, skin)?,
-            grip: Grip { dots: vec![], lit: false, at: (0., 0.), to: (0., 0.), seen: 0., goal: 0., fresh: false },
+            grip: grip::Grip::default(),
         })
+    }
+
+    pub fn dots(&self, look: &Look) -> Option<RECT> {
+        self.grip.dots(look)
     }
 
     pub fn slots(&self) -> &[RECT; 3] {
         &self.slots
-    }
-
-    /// The pieces as they are seen now: capsules, what the bar is cut into, or all of it.
-    pub fn pieces(&self, look: &Look) -> Vec<RECT> {
-        self.material.caps(look).unwrap_or_else(|| if look.config.trim { self.slots.iter().filter(|r| r.right > r.left).copied().collect() } else { vec![look.local(look.at)] })
     }
 
     // ---------------------------------------------------------------- what it is made of
@@ -84,10 +80,14 @@ impl Strip {
         self.material.behind(b);
     }
 
-    /// What is behind this very taskbar.
-    pub fn wallpaper(&self) -> Option<&Behind> {
-        let b = self.material.behind.as_ref()?;
-        self.ground.as_ref().is_some_and(|g| g.size == b.size()).then_some(b)
+    /// Shows or hides what is in a window of its own.
+    pub fn visible(&mut self, on: bool) {
+        self.material.visible(on);
+    }
+
+    /// The taskbar climbs over that too.
+    pub fn raise(&self, bar: HWND) {
+        self.material.raise(bar);
     }
 
     /// Whether glass lies over all of the bar, with everything on it.
@@ -95,14 +95,40 @@ impl Strip {
         self.material.covers() && self.content.ready
     }
 
-    /// Whether there is glass, and whether it is bright.
-    pub fn glass(&self, look: &Look) -> (bool, bool) {
-        match &self.material.behind {
-            // on milk everything goes by the colours of Windows, whatever the wallpaper is
-            Some(_) if look.config.glass == MILK && !look.labels && self.content.ready => (true, look.light),
-            Some(b) if look.config.glass > 0 && !look.labels && self.content.ready => (true, b.bright() > 140.),
-            _ => (false, look.light),
-        }
+    /// What everything on the bar has to go by: whether there is glass, whether that is bright, and whether what is seen is lower than the bar.
+    pub fn told(&mut self, look: &mut Look) {
+        self.material.tone(look);
+        (look.glass, look.lit) = self.material.glass(self.content.ready, look);
+        look.low = self.material.low(look);
+    }
+
+    pub fn wallpaper(&self, look: &Look) -> Option<&Behind> {
+        self.material.wallpaper(look)
+    }
+
+    /// Whether what is beside the apps lies on the wallpaper, without the pointer.
+    pub fn free(&self, look: &Look) -> bool {
+        self.material.free(self.content.ready, look)
+    }
+
+    /// Whether glass is to go and still waits for the taskbar of Windows.
+    pub fn waits(&self) -> bool {
+        self.material.flow.waits()
+    }
+
+    /// Whether nothing is left of glass.
+    pub fn clean(&self) -> bool {
+        self.material.flow.seen == 0.
+    }
+
+    /// Whether every piece has all of its frame.
+    pub fn framed(&self) -> bool {
+        self.sides.0 == [1.; 3]
+    }
+
+    /// The pieces as they are seen now, and how much is seen of each.
+    pub fn pieces(&self, look: &Look) -> Vec<(RECT, f32)> {
+        self.material.pieces(look)
     }
 
     /// The plain background at `x` along the bar, near its upper (0) or lower (1) edge. Trimmed parts show the desktop: what lies between two open places
@@ -150,9 +176,9 @@ impl Strip {
                 bridge(row, old, a / frame::STEP as f32 - 0.5, b / frame::STEP as f32 + 0.5, left, right);
             }
         }
-        // below glass there is nothing to be read: what was known there counts on
-        if self.material.seen > 0. {
-            for (a, b) in self.slots.iter().map(|r| ends(r, look.wide())).filter(|(a, b)| b > a) {
+        // below glass, or wallpaper, there is nothing to be read: what was known there counts on
+        if self.material.flow.seen > 0. || self.sides.0 != [1.; 3] {
+            for (a, b) in self.slots.iter().zip(self.sides.0).filter(|(_, s)| self.material.flow.seen > 0. || *s < 1.).map(|(r, _)| ends(r, look.wide())).filter(|(a, b)| b > a) {
                 for (new, old) in now.ground.iter_mut().zip(&self.colors.ground) {
                     for i in (a / frame::STEP).max(0) as usize..((b / frame::STEP + 2) as usize).min(new.len()).min(old.len()) {
                         new[i] = old[i];
@@ -235,13 +261,13 @@ impl Strip {
         // the line lies half outside of what is left of the taskbar, which has hard corners
         let t = 2.4 * look.scale;
         if let Some(e) = &self.edge {
-            let bare = 1. - self.material.seen; // glass has an edge of its own
-            for (((g, s), r), unrest) in e.shapes.iter().zip(&slots).zip(unrest) {
+            let bare = 1. - self.material.flow.seen; // glass has an edge of its own
+            for ((((g, s), r), unrest), side) in e.shapes.iter().zip(&slots).zip(unrest).zip(self.sides.0) {
                 let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
                 // the plain bar has no edges of ours
                 let on = w > 2. * t && h > 2. * t && radius > 0.5;
                 // on the way the bar itself is a picture ahead of the line, which would be left behind alone
-                s.SetStrokeThickness(if on { t * (1. - unrest / 90.).max(0.) * bare } else { 0. })?;
+                s.SetStrokeThickness(if on { t * (1. - unrest / 90.).max(0.) * bare * side } else { 0. })?;
                 g.SetOffset(Vector2 { X: r.left as f32 + t / 2., Y: r.top as f32 + t / 2. })?;
                 g.SetSize(Vector2 { X: (w - t).max(0.), Y: (h - t).max(0.) })?;
                 g.SetCornerRadius(Vector2 { X: (radius - t / 2.).max(0.), Y: (radius - t / 2.).max(0.) })?;
@@ -258,13 +284,13 @@ impl Strip {
             let radius = if own || a.0 > b.0 || a.1 < b.1 { radius } else { 0. };
             let rim = frame::rim(look.scale) as f32 + 1.;
             // a piece ends where the marks of Windows are: at that side nothing stays free, and the colours are read at the other one
-            let (first, last) = if look.config.trim { if frame::marks_last(wide) { (rim, 0.) } else { (0., rim) } } else { (rim, rim) };
+            let (first, last) = if plan::now().parts { if frame::marks_last(wide) { (rim, 0.) } else { (0., rim) } } else { (rim, rim) };
             let ((x0, x1), (y0, y1)) = if wide { ((0., 0.), (first, last)) } else { ((first, last), (0., 0.)) };
             g.shape.SetOffset(Vector2 { X: r.left as f32 + x0, Y: r.top as f32 + y0 })?;
             // below glass there is nothing left to hide, and it would look out at the edges
-            let there = if self.material.seen == 1. { 0. } else { 1. };
+            let there = if self.material.flow.seen == 1. { 0. } else { 1. };
             g.shape.SetSize(Vector2 { X: ((r.right - r.left) as f32 - x0 - x1).max(0.) * there, Y: ((r.bottom - r.top) as f32 - y0 - y1).max(0.) })?;
-            let round = if look.config.trim { radius } else { (radius - rim * 0.6).max(0.) };
+            let round = if plan::now().parts { radius } else { (radius - rim * 0.6).max(0.) };
             g.shape.SetCornerRadius(Vector2 { X: round, Y: round })?;
         }
         Ok(())
@@ -285,6 +311,7 @@ impl Strip {
         let shape = self.cv.cut(&v)?;
         self.skin.Children()?.InsertAtBottom(&v)?;
         self.ground = Some(Ground { shape, surface, size: (w, h) });
+        self.material.size((w, h));
 
         let v = c.CreateShapeVisual()?;
         v.SetSize(Vector2 { X: fw, Y: fh })?;
@@ -317,14 +344,14 @@ impl Strip {
     /// Whether there is all that glass has to show, for this state.
     pub fn read(&mut self, f: &State, look: &Look) -> Result<()> {
         self.build(f.bar)?;
-        self.content.show(f, look, self.material.behind.as_ref())
+        self.content.show(f, look, self.material.ground())
     }
 
     /// Takes over a new state of the taskbar. `grip`: how wide its strip is. `anew`: the light has changed.
     pub fn show(&mut self, f: &State, grip: i32, anew: bool, look: &Look) -> Result<()> {
         let (wide, scale) = (look.wide(), look.scale);
-        self.material.group(milk::Groups::of(f, scale));
-        self.hold(f, grip, look)?;
+        self.material.show(f, scale);
+        self.grip.show(f, grip, look, &self.cv, &self.root)?;
         let span = f.spans()[APPS].map_or((0, 0), |r| {
             let ((a, b), from) = (ends(&r, wide), if wide { f.bar.left } else { f.bar.top });
             (a - from - (6. * scale) as i32, b - from + (20. * scale) as i32)
@@ -336,70 +363,31 @@ impl Strip {
         Ok(())
     }
 
-    /// The grip.
-    fn hold(&mut self, f: &State, width: i32, look: &Look) -> Result<()> {
-        let (wide, scale) = (look.wide(), look.scale);
-        let g = &mut self.grip;
-        let Some(all) = f.spans()[APPS].filter(|_| look.config.trim) else {
-            g.goal = 0.;
-            return Ok(());
-        };
-        let gap = width.min(layout::behind(f, scale) as i32) - (3. * scale) as i32;
-        let r = if wide { RECT { left: all.right, right: all.right + gap, ..all } } else { RECT { top: all.bottom, bottom: all.bottom + gap, ..all } };
-        g.to = ((r.left + r.right) as f32 / 2. - f.bar.left as f32, (r.top + r.bottom) as f32 / 2. - f.bar.top as f32);
-        g.goal = 1.;
-        if g.dots.is_empty() || g.lit != look.lit {
-            for (v, ..) in g.dots.drain(..) {
-                self.root.Children()?.Remove(&v)?;
-            }
-            let dot = self.cv.c.CreateColorBrushWithColor(if look.lit { color(120, 40, 44, 52) } else { color(130, 225, 228, 235) })?;
-            let n = (2. * scale).round();
-            g.dots = (0..6).map(|k| ((k % 2) as f32 - 0.5, (k / 2) as f32 - 1.)).map(|(i, j)| {
-                let (i, j) = if wide { (i, j) } else { (j, i) };
-                Ok((self.cv.sprite(&self.root, &dot.cast()?, n, n)?, i * 5. * scale, j * 5. * scale))
-            }).collect::<Result<_>>()?;
-            (g.lit, g.fresh) = (look.lit, true);
-        }
-        if g.seen == 0. {
-            g.at = g.to;
-        }
-        Ok(())
-    }
-
     // ---------------------------------------------------------------- moving
 
     pub fn leave(&mut self) {
-        self.grip.goal = 0.;
+        self.grip.leave();
     }
 
     /// One step of everything that moves. True while something does.
     pub fn step(&mut self, p: Option<POINT>, look: &Look, dt: f32) -> Result<bool> {
-        let was = self.material.seen;
-        let mut busy = match &self.ground {
-            Some(g) => self.material.step(look, g.size, self.slots, self.bent, dt)?,
-            None => false,
-        };
-        if was != self.material.seen {
-            self.content.root.SetOpacity(crate::canvas::soft(self.material.seen))?;
+        let was = self.material.flow.seen;
+        let places = self.material.places(look).map(Option::unwrap_or_default);
+        let beside = self.sides.step(places, self.free(look), p, look, dt);
+        self.material.sides(self.sides.0);
+        let mut busy = self.ground.is_some() && self.material.step(look, dt)?;
+        if beside && self.material.flow.seen == 0. && self.sides.0.iter().all(|s| *s == 0. || *s == 1.) {
+            ring(&[Cue::Colors]); // the frame that is there now can be read again
+        }
+        if beside || was != self.material.flow.seen {
+            self.content.sides(self.sides.0, self.material.flow.seen)?;
             self.open(self.slots, self.bent, self.unrest, look)?;
         }
+        busy |= beside;
         busy |= self.content.point(p, look, dt)?;
         let quick = dt * PACE;
 
-        let g = &mut self.grip;
-        if g.fresh || g.at != g.to || g.seen != g.goal {
-            let near = 1. - (-22. * quick).exp();
-            let go = |a: f32, b: f32| if (b - a).abs() < 0.3 { b } else { a + (b - a) * near };
-            g.at = (go(g.at.0, g.to.0), go(g.at.1, g.to.1));
-            g.seen = step(g.seen, g.goal, 5. * quick);
-            g.fresh = false;
-            for (v, x, y) in &g.dots {
-                let s = v.Size()?;
-                v.SetOffset(Vector3 { X: g.at.0 + x - s.X / 2., Y: g.at.1 + y - s.Y / 2., Z: 0. })?;
-                v.SetOpacity(g.seen)?;
-            }
-            busy = true;
-        }
+        busy |= self.grip.step(quick)?;
         Ok(busy)
     }
 }

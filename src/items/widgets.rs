@@ -9,8 +9,9 @@ use windows::core::Result;
 pub struct Widgets(Art);
 
 impl Widgets {
-    pub fn new(cv: &Canvas, to: &ContainerVisual) -> Self {
-        Self(Art::new(cv, to, false)) // its pictures are bright enough to need no light behind them
+    /// `free`: they lie on the wallpaper itself.
+    pub fn new(cv: &Canvas, to: &ContainerVisual, free: bool) -> Self {
+        Self(Art::new(cv, to, false, free)) // its pictures are bright enough to need no light behind them
     }
 
     pub fn show(&mut self, side: Option<&Side>, look: &Look, behind: Option<&Behind>) -> Result<()> {

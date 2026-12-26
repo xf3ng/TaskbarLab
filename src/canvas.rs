@@ -1,5 +1,5 @@
 //! What everything on the screen is made with, and what all of it goes by.
-use crate::{config::{Config, NATIVE}, image::Image, skin::Skin, state::Side};
+use crate::{config::{Config, NATIVE}, image::Image, skin::Skin, state::Side, taskbar::plan};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::UI::{Color, Composition::*};
 use windows::Win32::Foundation::*;
@@ -22,6 +22,7 @@ pub struct Look {
     pub at: RECT,     // where it was last
     pub paper: bool,  // the windows of programs are light
     pub glass: bool,  // the material is there, clear or milky. How things look on it: `skin()`
+    pub low: bool,    // what is seen of the bar is lower than the bar, with round corners
     pub holes: bool,  // the system's own row has lost icons
     pub lit: bool,    // lamps and signs have to be told from something light
 }
@@ -39,7 +40,7 @@ impl Look {
     /// sit on, a mark that is not that of Windows goes with ours, pieces are lower than the marks of Windows need, and where some icons are missing
     /// ours take their place.
     pub fn bare(&self) -> bool {
-        self.labels || !self.config.trim && !self.config.depth && self.config.theme().is_none() && !self.glass && !self.holes && self.config.mark == NATIVE
+        self.labels || !plan::now().parts && !self.config.depth && self.config.theme().is_none() && !self.glass && !self.holes && self.config.mark == NATIVE
     }
 
     /// The same place in the coordinates of the taskbar.
@@ -64,23 +65,33 @@ unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
 
 impl Sheet {
     pub fn new(class: PCWSTR, proc: WNDPROC, owner: Option<HWND>) -> Result<Self> {
-        Self::make(class, proc, owner, None)
+        Self::make(class, proc, owner, None, false)
     }
 
     /// Another one that shows what was made with the same canvas.
     pub fn with(cv: Canvas, class: PCWSTR) -> Result<Self> {
-        Self::make(class, Some(plain), None, Some(cv))
+        Self::make(class, Some(plain), None, Some(cv), false)
     }
 
-    fn make(class: PCWSTR, proc: WNDPROC, owner: Option<HWND>, cv: Option<Canvas>) -> Result<Self> {
+    /// The same for something that rises and sinks with another window.
+    pub fn beside(cv: Canvas, class: PCWSTR, owner: Option<HWND>) -> Result<Self> {
+        Self::make(class, Some(plain), owner, Some(cv), false)
+    }
+
+    /// One that is there for clicks and keys.
+    pub fn live(cv: Canvas, class: PCWSTR, proc: WNDPROC) -> Result<Self> {
+        Self::make(class, proc, None, Some(cv), true)
+    }
+
+    fn make(class: PCWSTR, proc: WNDPROC, owner: Option<HWND>, cv: Option<Canvas>, live: bool) -> Result<Self> {
         unsafe {
             if QUEUE.with_borrow(|q| q.is_none()) {
                 let queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
                 QUEUE.set(Some(ManuallyDrop::new(queue)));
             }
             let inst = GetModuleHandleW(None)?;
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: proc, hInstance: inst.into(), lpszClassName: class, ..Default::default() });
-            let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: proc, hInstance: inst.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+            let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | if live { WINDOW_EX_STYLE(0) } else { WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED };
             let hwnd = CreateWindowExW(ex, class, w!("taskbar-lab"), WS_POPUP, 0, 0, 1, 1, owner, None, Some(inst.into()), None)?;
             let _ = SetPropW(hwnd, w!("NonRudeHWND"), Some(HANDLE(1 as _))); // it is no full-screen program, however big
             // the pointer on the preview of a window makes all others clear, but not the taskbar
@@ -98,19 +109,30 @@ impl Sheet {
         unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) }
     }
 
-    /// Stays above `below`. Looking is free; moving a window that belongs to Explorer's can take a second while Explorer is
-    /// busy, and everything would stand still.
     pub fn above(&self, below: HWND) {
-        let mut h = self.hwnd;
-        for _ in 0..500 {
-            match unsafe { GetWindow(h, GW_HWNDNEXT) } {
-                Ok(next) if next == below => return,
-                Ok(next) => h = next,
-                Err(_) => break,
-            }
-        }
-        let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING) };
+        above(self.hwnd, below);
     }
+}
+
+pub fn is_above(hwnd: HWND, below: HWND) -> bool {
+    let mut h = hwnd;
+    for _ in 0..500 {
+        match unsafe { GetWindow(h, GW_HWNDNEXT) } {
+            Ok(next) if next == below => return true,
+            Ok(next) => h = next,
+            Err(_) => break,
+        }
+    }
+    false
+}
+
+/// Stays above `below`. Looking is free; moving a window that belongs to Explorer's can take a second while Explorer is
+/// busy, and everything would stand still.
+pub fn above(hwnd: HWND, below: HWND) {
+    if is_above(hwnd, below) {
+        return;
+    }
+    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING) };
 }
 
 impl Drop for Sheet {

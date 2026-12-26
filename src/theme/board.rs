@@ -55,21 +55,39 @@ impl Path {
         self.0.iter().flat_map(|l| l.windows(2).map(|w| (w[0], w[1])))
     }
 
-    /// How far a place is from it.
-    fn near(&self, (x, y): Point) -> f32 {
-        self.sides().map(|((a, b), (c, d))| {
+    /// What there is of it for one row of a picture: only sides that come nearer than `reach` are looked at for every place of it.
+    fn row(&self, y: f32, reach: f32) -> Row {
+        let near = self.sides().filter(|((_, b), (_, d))| b.min(*d) - reach <= y && y <= b.max(*d) + reach).map(|((a, b), (c, d))| {
             let (u, v) = (c - a, d - b);
-            let t = (((x - a) * u + (y - b) * v) / (u * u + v * v).max(1e-9)).clamp(0., 1.);
-            (x - a - u * t).hypot(y - b - v * t)
-        }).fold(f32::MAX, f32::min)
-    }
-
-    fn holds(&self, (x, y): Point) -> bool {
-        self.sides().filter(|((a, b), (c, d))| (*b > y) != (*d > y) && x < (c - a) * (y - b) / (d - b) + a).count() % 2 == 1
+            (a, y - b, u, v, (u * u + v * v).max(1e-9))
+        }).collect();
+        let cross = self.sides().filter(|((_, b), (_, d))| (*b > y) != (*d > y)).map(|((a, b), (c, d))| (c - a) * (y - b) / (d - b) + a).collect();
+        Row { y, near, cross }
     }
 
     fn bounds(&self) -> (Point, Point) {
         self.0.iter().flatten().fold(((f32::MAX, f32::MAX), (f32::MIN, f32::MIN)), |(a, b), p| ((a.0.min(p.0), a.1.min(p.1)), (b.0.max(p.0), b.1.max(p.1))))
+    }
+}
+
+struct Row {
+    y: f32,
+    near: Vec<(f32, f32, f32, f32, f32)>, // where a side begins, and how far below that the row is; how it goes on, and its length squared
+    cross: Vec<f32>, // where the path crosses the row
+}
+
+impl Row {
+    /// How far a place is from the path. More than `reach` may be anything that is more.
+    fn far(&self, x: f32) -> f32 {
+        self.near.iter().map(|(a, y, u, v, long)| {
+            let t = (((x - a) * u + y * v) / long).clamp(0., 1.);
+            let (p, q) = (x - a - u * t, y - v * t);
+            p * p + q * q
+        }).fold(f32::MAX, f32::min).sqrt()
+    }
+
+    fn holds(&self, x: f32) -> bool {
+        self.cross.iter().filter(|c| x < **c).count() % 2 == 1
     }
 }
 
@@ -88,7 +106,7 @@ impl Board {
     }
 
     /// Lays something over all that lies between two corners.
-    pub fn lay(&mut self, (a, b): (Point, Point), ink: impl Fn(f32, f32) -> Ink) {
+    pub fn lay(&mut self, (a, b): (Point, Point), mut ink: impl FnMut(f32, f32) -> Ink) {
         let on = |v: f32, o: f32, n: i32| ((v + o) * self.k).clamp(0., n as f32) as i32;
         let ((x0, y0), (x1, y1)) = ((on(a.0, self.at.0, self.w), on(a.1, self.at.1, self.h)), (on(b.0, self.at.0, self.w) + 1, on(b.1, self.at.1, self.h) + 1));
         for y in y0..y1.min(self.h) {
@@ -109,19 +127,34 @@ impl Board {
     /// The inside of a path.
     pub fn fill(&mut self, p: &Path, ink: impl Fn(f32, f32) -> Ink) {
         let (k, (a, b)) = (self.k, p.bounds());
+        let mut row = p.row(f32::NAN, 0.);
         self.lay(((a.0 - 1. / k, a.1 - 1. / k), (b.0 + 1. / k, b.1 + 1. / k)), |x, y| {
-            let d = p.near((x, y)) * if p.holds((x, y)) { 1. } else { -1. };
+            if row.y != y {
+                row = p.row(y, 1. / k);
+            }
+            let cover = (row.far(x) * if row.holds(x) { k } else { -k } + 0.5).clamp(0., 1.);
+            if cover == 0. {
+                return ([0.; 3], 0.);
+            }
             let (c, a) = ink(x, y);
-            (c, a * (d * k + 0.5).clamp(0., 1.))
+            (c, a * cover)
         });
     }
 
     /// Along a path, with round ends.
     pub fn line(&mut self, p: &Path, wide: f32, ink: impl Fn(f32, f32) -> Ink) {
         let (k, (a, b), m) = (self.k, p.bounds(), wide / 2. + 1. / self.k);
+        let mut row = p.row(f32::NAN, 0.);
         self.lay(((a.0 - m, a.1 - m), (b.0 + m, b.1 + m)), |x, y| {
+            if row.y != y {
+                row = p.row(y, m);
+            }
+            let cover = ((wide / 2. - row.far(x)) * k + 0.5).clamp(0., wide * k).min(1.);
+            if cover == 0. {
+                return ([0.; 3], 0.);
+            }
             let (c, a) = ink(x, y);
-            (c, a * ((wide / 2. - p.near((x, y))) * k + 0.5).clamp(0., wide * k).min(1.))
+            (c, a * cover)
         });
     }
 
@@ -167,5 +200,37 @@ mod tests {
         b.line(&Path::new("M2 5C4 5 6 5 8 5"), 1.5, |_, _| ([255.; 3], 1.));
         assert!(at(&b, 10, 10)[3] > 250 && at(&b, 10, 4)[3] == 0 && at(&b, 1, 10)[3] == 0);
         assert!(b.bytes(false).chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])), "premultiplied");
+    }
+
+    /// As it says itself what they are, one place after the other and with every side.
+    impl Path {
+    /// How far a place is from it.
+    fn near(&self, (x, y): Point) -> f32 {
+        self.sides().map(|((a, b), (c, d))| {
+            let (u, v) = (c - a, d - b);
+            let t = (((x - a) * u + (y - b) * v) / (u * u + v * v).max(1e-9)).clamp(0., 1.);
+            (x - a - u * t).hypot(y - b - v * t)
+        }).fold(f32::MAX, f32::min)
+    }
+
+    fn holds(&self, (x, y): Point) -> bool {
+        self.sides().filter(|((a, b), (c, d))| (*b > y) != (*d > y) && x < (c - a) * (y - b) / (d - b) + a).count() % 2 == 1
+    }
+    }
+
+    #[test]
+    fn row_by_row_it_is_the_same_as_place_by_place() {
+        let shapes = ["M20 0L148 0Q168 0 168 20L168 112Q168 132 148 132L20 132Q0 132 0 112L0 20Q0 0 20 0z", "M-8 -88 Q6 -20 72 6 Q6 26 -8 96 Q-20 26 -88 6 Q-20 -20 -8 -88z", "M4 5L84 68L164 5", "M0 0L60 0L60 60L0 60zM20 20L40 20L40 40L20 40z"];
+        for (text, k) in shapes.iter().flat_map(|t| [0.37, 1.].map(|k| (t, k))) {
+            let (p, ink) = (Path::new(text), |x: f32, y: f32| ([x + 90., y + 90., 120.], 0.8));
+            let (mut quick, mut slow) = (Board::new(280, 260, k, (100., 100.)), Board::new(280, 260, k, (100., 100.)));
+            quick.fill(&p, ink);
+            quick.line(&p, 7., ink);
+            let all = slow.everywhere();
+            slow.lay(all, |x, y| { let (c, a) = ink(x, y); (c, a * (p.near((x, y)) * if p.holds((x, y)) { k } else { -k } + 0.5).clamp(0., 1.)) });
+            slow.lay(all, |x, y| { let (c, a) = ink(x, y); (c, a * ((3.5 - p.near((x, y))) * k + 0.5).clamp(0., 7. * k).min(1.)) });
+            let most = quick.px.iter().flatten().zip(slow.px.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0., f32::max);
+            assert!(most < 0.01, "{text} {k}: {most}");
+        }
     }
 }

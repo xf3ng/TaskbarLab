@@ -214,7 +214,8 @@ fn pad(i: &Image) -> Image {
     Image { size: n, px }
 }
 
-/// The front: the original picture with a light upper edge, a dark lower edge and a soft highlight.
+/// The front: the original picture with a light upper edge, a dark lower edge and a soft highlight. That makes the colours stronger and mixes no
+/// white into them, or they would be paler than those of Windows.
 pub fn face(i: &Image) -> Image {
     let n = i.size;
     let mut px = i.px.clone();
@@ -226,10 +227,14 @@ pub fn face(i: &Image) -> Image {
             let top = a * (1. - alpha(x, y as isize - e)) * 0.7;
             let low = a * (1. - alpha(x, y as isize + e)) * 0.25;
             let d = ((x as f32 / n as f32 - 0.5).powi(2) + (y as f32 / n as f32 - 0.12).powi(2)).sqrt();
-            let w = (top + a * 0.24 * (1. - d / 0.6).max(0.)).min(a);
+            let w = (top * 0.75).min(a);
+            // as far as the strongest part of the colour can go
+            let k = (y * n + x) * 4;
+            let most = px[k].max(px[k + 1]).max(px[k + 2]) as f32;
+            let gain = (1. + 0.32 * (1. - d / 0.6).max(0.)).min(a * 255. / most.max(1.)).max(1.);
             for c in 0..3 {
-                let v = &mut px[(y * n + x) * 4 + c];
-                *v = ((*v as f32 * (1. - w / a.max(0.001)) + 255. * w) * (1. - low)).min(a * 255.) as u8;
+                let v = &mut px[k + c];
+                *v = ((*v as f32 * gain * (1. - w / a.max(0.001)) + 255. * w) * (1. - low)).min(a * 255.) as u8;
             }
         }
     }
@@ -297,5 +302,21 @@ mod tests {
         }).collect() };
         assert!(!differ(&badge(215, 6), &badge(240, 6)), "the highlight of its button");
         assert!(differ(&badge(215, 6), &badge(215, 12)), "another figure");
+    }
+
+    #[test]
+    fn the_light_on_a_solid_icon_does_not_make_its_colours_paler() {
+        let n = 68;
+        for c in [[40u8, 90, 220], [180, 120, 0], [30, 200, 255], [70, 100, 60]] {
+            let i = Image { size: n, px: [c[0], c[1], c[2], 255].repeat(n * n) };
+            let lit = face(&i);
+            let pale = |p: &[u8]| *p[..3].iter().min().unwrap() as f32 / *p[..3].iter().max().unwrap() as f32;
+            let at = |x: usize, y: usize| &lit.px[(y * n + x) * 4..(y * n + x) * 4 + 4];
+            for y in 4..n - 4 {
+                assert!((pale(at(n / 2, y)) - pale(&c)).abs() < 0.03, "{c:?} at {y}");
+            }
+            assert!(at(n / 2, 8)[..3].iter().zip(&c).all(|(v, c)| v >= c), "nowhere darker below the light");
+            assert!(pale(at(n / 2, 0)) > pale(&c), "the edge is lit");
+        }
     }
 }

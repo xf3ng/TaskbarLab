@@ -1,7 +1,8 @@
 //! What the widgets and the tray show, on glass: the pictures and texts come from the system's own taskbar, which is hidden
 //! below. Clicks go through to it.
 use crate::canvas::{Canvas, Look, color, ends, inked, soft, step};
-use crate::{config::MILK, desktop::Behind, frame, items::widgets::{self, Widgets}, state::{Side, State}};
+use crate::{desktop::Behind, frame, items::widgets::{self, Widgets}, state::{Side, State}};
+use super::{material, plan::{self, Sides}};
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::core::*;
@@ -12,6 +13,7 @@ pub struct Art {
     cv: Canvas,
     to: ContainerVisual,
     glows: bool, // what could not be seen on this ground gets a light behind it
+    free: bool, // it lies on the wallpaper itself
     shown: Option<Shown>,
 }
 
@@ -20,17 +22,19 @@ struct Shown {
     surface: CompositionDrawingSurface,
     side: Side,
     lit: bool, // drawn for something light
+    rough: f32, // how restless it is below
 }
 
 impl Art {
-    pub fn new(cv: &Canvas, to: &ContainerVisual, glows: bool) -> Self {
-        Self { cv: cv.clone(), to: to.clone(), glows, shown: None }
+    pub fn new(cv: &Canvas, to: &ContainerVisual, glows: bool, free: bool) -> Self {
+        Self { cv: cv.clone(), to: to.clone(), glows, free, shown: None }
     }
 
     pub fn show(&mut self, side: Option<&Side>, look: &Look, behind: Option<&Behind>) -> Result<()> {
         // while the glass goes the text stays as it was
-        let was = self.shown.as_ref().filter(|_| look.config.glass == 0).map(|a| a.lit);
-        let lit = was.unwrap_or_else(|| side.zip(behind).is_some_and(|(s, b)| if look.config.glass == MILK { look.light } else { b.pale(s.rect) }));
+        let was = self.shown.as_ref().filter(|_| look.config.glass == 0 && !self.free).map(|a| a.lit);
+        let lit = was.unwrap_or_else(|| side.zip(behind).is_some_and(|(s, b)| if self.free { b.pale(s.rect) } else { material::pale(b, s.rect, look) }));
+        let rough = side.zip(behind).filter(|_| self.free).map_or(0., |(s, b)| (b.rough(s.rect) * 10.).round() / 10.);
         let old = self.shown.take();
         let Some(side) = side else {
             if let Some(o) = old {
@@ -39,13 +43,13 @@ impl Art {
             return Ok(());
         };
         if let Some(o) = old {
-            if o.side == *side && o.lit == lit {
+            if o.side == *side && o.lit == lit && o.rough == rough {
                 self.shown = Some(o);
                 return Ok(());
             }
             let size = |s: &Side| (s.rect.right - s.rect.left, s.rect.bottom - s.rect.top);
             if size(&o.side) == size(side) {
-                self.shown = Some(Shown { side: side.clone(), lit, ..o });
+                self.shown = Some(Shown { side: side.clone(), lit, rough, ..o });
                 return self.engrave();
             }
             self.to.Children()?.Remove(&o.v)?;
@@ -53,7 +57,7 @@ impl Art {
         let (w, h) = ((side.rect.right - side.rect.left) as f32, (side.rect.bottom - side.rect.top) as f32);
         let surface = self.cv.surface(w, h)?;
         let v = self.cv.sprite(&self.to, &self.cv.c.CreateSurfaceBrushWithSurface(&surface)?.cast()?, w, h)?;
-        self.shown = Some(Shown { v, surface, side: side.clone(), lit });
+        self.shown = Some(Shown { v, surface, side: side.clone(), lit, rough });
         self.engrave()
     }
 
@@ -65,6 +69,14 @@ impl Art {
         let mut px = inked(&a.side, a.lit);
         if self.glows {
             glow(&mut px, (r.right - r.left) as usize, a.lit, (2.4 * frame::dpi()) as usize);
+        }
+        if self.free {
+            let w = (r.right - r.left) as usize;
+            halo(&mut px, w, a.lit, (1.7 * frame::dpi()).ceil() as usize, (1.7, 0.62));
+            // on something restless that is not enough: a wide and faint ground below all of it
+            if a.rough > 0. {
+                halo(&mut px, w, a.lit, (5. * frame::dpi()) as usize, (3.2, 0.66 * a.rough));
+            }
         }
         self.cv.fill(&a.surface, r.right - r.left, r.bottom - r.top, &px)
     }
@@ -82,21 +94,31 @@ struct Spot {
 
 pub struct Content {
     pub root: ContainerVisual,
-    widgets: Widgets,
-    tray: Art,
+    cv: Canvas,
+    widgets: (ContainerVisual, Widgets),
+    tray: (ContainerVisual, Art),
+    free: Option<Free>,
     spot: Spot,
     pub ready: bool, // what they show is known
+}
+
+/// The same on the wallpaper, where there is no glass below it.
+struct Free {
+    widgets: (ContainerVisual, Widgets),
+    tray: (ContainerVisual, Art),
 }
 
 impl Content {
     pub fn new(cv: &Canvas, to: &ContainerVisual) -> Result<Self> {
         let root = cv.group(to)?;
-        root.SetOpacity(0.)?;
+        let (left, right) = (cv.group(&root)?, cv.group(&root)?);
+        left.SetOpacity(0.)?;
+        right.SetOpacity(0.)?;
         let ink = cv.c.CreateColorBrushWithColor(color(46, 255, 255, 255))?;
         let v = cv.sprite(&root, &ink.cast()?, 0., 0.)?;
         v.SetOpacity(0.)?;
         let spot = Spot { all: vec![], shape: cv.cut(&v)?, v, ink, at: None, seen: 0. };
-        Ok(Self { widgets: Widgets::new(cv, &root), tray: Art::new(cv, &root, true), root, spot, ready: false })
+        Ok(Self { cv: cv.clone(), widgets: (left.clone(), Widgets::new(cv, &left, false)), tray: (right.clone(), Art::new(cv, &right, true, false)), free: None, root, spot, ready: false })
     }
 
     /// Takes over what they show now.
@@ -117,8 +139,37 @@ impl Content {
         }
         self.spot.all = all;
         let Some(sides) = &f.sides else { return Ok(()) };
-        self.widgets.show(sides[0].as_ref(), look, behind)?;
-        self.tray.show(sides[1].as_ref(), look, behind)
+        self.widgets.1.show(sides[0].as_ref(), look, behind)?;
+        self.tray.1.show(sides[1].as_ref(), look, behind)?;
+        if plan::now().sides == Sides::Pointer {
+            if self.free.is_none() {
+                let (left, right) = (self.cv.group(&self.root)?, self.cv.group(&self.root)?);
+                left.SetOpacity(0.)?;
+                right.SetOpacity(0.)?;
+                self.free = Some(Free { widgets: (left.clone(), Widgets::new(&self.cv, &left, true)), tray: (right.clone(), Art::new(&self.cv, &right, true, true)) });
+            }
+            if let Some(f) = &mut self.free {
+                f.widgets.1.show(sides[0].as_ref(), look, behind)?;
+                f.tray.1.show(sides[1].as_ref(), look, behind)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// How much of the frame of each piece is seen: without it the other one of the two is. In a frame of Windows it shows that itself, so ours
+    /// comes with the `glass`.
+    pub fn sides(&mut self, s: [f32; 3], glass: f32) -> Result<()> {
+        self.widgets.0.SetOpacity(soft(s[0]) * soft(glass))?;
+        self.tray.0.SetOpacity(soft(s[2]) * soft(glass))?;
+        if let Some(f) = &self.free {
+            f.widgets.0.SetOpacity(lead(s[0]))?;
+            f.tray.0.SetOpacity(lead(s[2]))?;
+        }
+        if s == [1.; 3] && let Some(f) = self.free.take() {
+            self.root.Children()?.Remove(&f.widgets.0)?;
+            self.root.Children()?.Remove(&f.tray.0)?;
+        }
+        Ok(())
     }
 
     /// Lights up what is under the pointer. True while it changes.
@@ -150,6 +201,27 @@ impl Content {
     }
 }
 
+/// A soft shade around everything, or light around what is dark: whatever the wallpaper is, a thin letter can be told from it. `r`: how far it
+/// reaches, `gain` and `most`: how strong it gets.
+fn halo(px: &mut [u8], w: usize, lit: bool, r: usize, (gain, most): (f32, f32)) {
+    let mut there: Vec<f32> = px.chunks_exact(4).map(|p| p[3] as f32 / 255.).collect();
+    let h = there.len() / w.max(1);
+    for (dx, dy) in [(1, 0), (0, 1), (1, 0), (0, 1)] {
+        there = (0..w * h).map(|i| {
+            let (x, y) = ((i % w) as i32, (i / w) as i32);
+            let at = |k: i32| there[((y + k * dy).clamp(0, h as i32 - 1) * w as i32 + (x + k * dx).clamp(0, w as i32 - 1)) as usize];
+            (-(r as i32)..=r as i32).map(at).sum::<f32>() / (2 * r + 1) as f32
+        }).collect();
+    }
+    let tone = if lit { 250. } else { 8. };
+    for (p, v) in px.chunks_exact_mut(4).zip(there) {
+        let a = (v * gain).min(most) * (1. - p[3] as f32 / 255.);
+        for (c, p) in p.iter_mut().enumerate() {
+            *p = (*p as f32 + a * if c == 3 { 255. } else { tone }).min(255.) as u8;
+        }
+    }
+}
+
 /// Icons stay as they are, also a black one on something dark: that gets a soft light behind it, or a shadow the other way round.
 fn glow(px: &mut [u8], w: usize, lit: bool, r: usize) {
     let mut there: Vec<f32> = px.chunks_exact(4).map(|p| {
@@ -177,9 +249,26 @@ fn glow(px: &mut [u8], w: usize, lit: bool, r: usize) {
     }
 }
 
+/// How much is seen of what lies on the wallpaper while its frame is seen that much: it is there before the other one has gone, or both together would
+/// be darker for a moment.
+fn lead(frame: f32) -> f32 {
+    (2. * (1. - soft(frame))).min(1.)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_on_the_wallpaper_gets_a_shade_around_it() {
+        // a thin white stroke
+        let mut px: Vec<u8> = (0..40 * 40).flat_map(|i| if i % 40 == 20 { [255; 4] } else { [0; 4] }).collect();
+        halo(&mut px, 40, false, 3, (1.7, 0.62));
+        let at = |x: usize| px[(20 * 40 + x) * 4..(20 * 40 + x) * 4 + 4].to_vec();
+        assert_eq!((at(20), at(2)), (vec![255; 4], vec![0; 4]));
+        assert!(at(21)[3] > 50 && at(21)[0] < 20 && at(21)[3] > at(24)[3], "dark, and softer further out: {:?} {:?}", at(21), at(24));
+        assert!(px.chunks_exact(4).all(|p| p[..3].iter().all(|c| *c <= p[3])), "premultiplied");
+    }
 
     #[test]
     fn a_black_icon_on_something_dark_gets_a_light_behind_it_and_stays_black() {
@@ -192,5 +281,15 @@ mod tests {
         let mut px = picture();
         glow(&mut px, 40, true, 2);
         assert_eq!(px, picture(), "on something light it needs none");
+    }
+
+    #[test]
+    fn what_is_written_does_not_get_dark_when_a_frame_comes_or_goes() {
+        for k in 0..=20 {
+            let s = k as f32 / 20.;
+            let (ours, theirs) = (lead(s), soft(s));
+            assert!(ours + (1. - ours) * theirs >= 0.87, "{s}");
+        }
+        assert_eq!((lead(0.), lead(1.)), (1., 0.));
     }
 }

@@ -5,7 +5,7 @@
 //! icons and badges are drawn here, and the system's own row below is never seen while ours is there. Nothing changes hands
 //! when something moves, so nothing can flash or show a seam.
 use crate::canvas::{Canvas, Look, PACE, Sheet, soft};
-use crate::{bar::here, config::{Config, MILK}, desktop::Behind, frame::{self, Colors}, icons::{Icons, Landing}, items::widgets::{Sky, sky}, light, native, sense, state::State, taskbar::{Strip, layout::{INSET, hook}}, theme::{decor::Decor, dress::{Air, Dress, dark}}};
+use crate::{bar::here, config::Config, desktop::Behind, frame::{self, Colors}, icons::{Icons, Landing}, items::widgets::{Sky, sky}, light, native, sense, state::State, taskbar::{Strip, layout::{INSET, hook}}, theme::{decor::Decor, dress::{Air, Dress, dark}}};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::*;
@@ -26,6 +26,7 @@ pub struct Overlay {
     icons: Icons,
     decor: Option<(Decor, (usize, i32, i32, bool))>, // what falls, and what it was made for
     dress: Option<Dress>, // of the theme
+    leaving: Vec<Dress>, // those of another theme or layout, on their way out
     sky: Sky, // as the widgets have told it last
     look: Look,
     cover: (f32, f32), // how much of `skin` and `body` is seen, and the goal
@@ -43,7 +44,7 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         crate::bar::quit(); // "taskbar-lab stop"
         return LRESULT(0);
     }
-    if m == WM_SETTINGCHANGE || m == WM_DWMCOLORIZATIONCOLORCHANGED {
+    if m == WM_SETTINGCHANGE || m == WM_DWMCOLORIZATIONCOLORCHANGED || m == WM_SYSCOLORCHANGE {
         sense::settings_changed();
     }
     // for Task View and Start Windows lifts the taskbar above everything else, and what belongs to it with it, but below it. Whatever we do
@@ -70,9 +71,9 @@ impl Overlay {
             let (skin, body) = (cv.group(&root)?, cv.group(&root)?);
             skin.SetOpacity(0.)?;
             body.SetOpacity(0.)?;
-            let strip = Strip::new(&cv, &root, &skin)?;
+            let strip = Strip::new(&cv, &root, &skin, sheet.hwnd)?;
             let icons = Icons::new(&cv, &body)?;
-            Ok(Self { sheet, cv, root, skin, body, strip, icons, decor: None, dress: None, sky: Sky::default(), look: Look::default(), cover: (0., 0.), leave: None, room: 0, shown: false, pressed: false, click: false })
+            Ok(Self { sheet, cv, root, skin, body, strip, icons, decor: None, dress: None, leaving: vec![], sky: Sky::default(), look: Look::default(), cover: (0., 0.), leave: None, room: 0, shown: false, pressed: false, click: false })
         }
     }
 
@@ -99,7 +100,7 @@ impl Overlay {
         self.strip.read(f, &self.look)?;
         self.see();
         self.icons.restyle(&old, &self.look)?;
-        self.icons.show(f, &self.look, self.strip.wallpaper())?;
+        self.icons.show(f, &self.look, self.strip.wallpaper(&self.look))?;
         self.icons.relight(&self.look);
         self.strip.show(f, grip, first || light != old.light, &self.look)?;
         self.decorate(f)?;
@@ -116,7 +117,7 @@ impl Overlay {
 
     /// The material decides how bright the things on it have to be.
     fn see(&mut self) {
-        (self.look.glass, self.look.lit) = self.strip.glass(&self.look);
+        self.strip.told(&mut self.look);
     }
 
     /// New colours of the bar.
@@ -231,12 +232,11 @@ impl Overlay {
         let (theme, fall) = (config.theme().filter(|_| !self.look.labels), config.fall().filter(|_| w > h));
         here().decor.store(theme.is_some() || fall.is_some(), Relaxed);
 
-        // milk has capsules on the long bar too
-        let round = config.trim || self.look.glass && config.glass == MILK;
+        let round = self.look.low;
         let made = (config.theme, (w, h), round, self.look.glass, light);
-        if let Some(d) = self.dress.take_if(|d| theme.is_none() || d.made != made) {
-            self.root.Children()?.Remove(&d.over)?;
-            self.strip.tint.Children()?.Remove(&d.under)?;
+        if let Some(mut d) = self.dress.take_if(|d| theme.is_none() || d.made != made) {
+            d.leave(); // the new one comes while it goes
+            self.leaving.push(d);
         }
         if let (Some(t), None) = (theme, &self.dress) {
             let d = Dress::new(&self.cv, t, made, &self.look)?;
@@ -247,7 +247,8 @@ impl Overlay {
         }
         self.weather(Some(f))?;
         if let Some(d) = &mut self.dress {
-            let top = if round { (INSET * scale).round() } else { 0. };
+            // without a piece there it hangs from the edge of the bar itself
+            let top = if round && !self.strip.free(&self.look) { (INSET * scale).round() } else { 0. };
             d.hang(hook(f, scale).map(|(_, a, n)| if w > h { (a - f.bar.left as f32 + n / 2., top) } else { (w as f32 / 2., a - f.bar.top as f32 + 2. * scale) }));
         }
 
@@ -325,6 +326,7 @@ impl Overlay {
 
     /// The taskbar has jumped to another edge: what is still here sinks into the edge it was at. True until it has.
     pub fn sink(&mut self, dt: f32) -> Result<bool> {
+        self.strip.visible(false);
         let t = (self.leave.unwrap_or(0.) + dt / 0.24).min(1.);
         self.leave = Some(t);
         let (m, at) = (native::screen(), self.look.at);
@@ -339,8 +341,9 @@ impl Overlay {
     /// One step of everything that moves. True while something does.
     pub fn tick(&mut self, p: Option<POINT>, dt: f32) -> Result<bool> {
         let quick = dt * PACE;
-        let mut busy = false;
-        if self.cover.0 != self.cover.1 {
+        let mut busy = self.strip.step(p, &self.look, dt)?;
+        // all of ours goes no sooner than its glass
+        if self.cover.0 != self.cover.1 && !(self.cover.1 == 0. && self.strip.waits()) {
             // ours fades while the icons sink, so there is no moment at which one takes the place of the other: a pixel more or
             // less would be seen as a jerk
             let d = self.cover.1 - self.cover.0;
@@ -349,8 +352,15 @@ impl Overlay {
             self.body.SetOpacity(soft(self.cover.0))?;
             busy = true;
         }
-        busy |= self.strip.step(p, &self.look, dt)?;
         busy |= self.icons.step(p, &self.look, self.room > 0, dt)?;
+        for d in &mut self.leaving {
+            busy |= d.step(self.strip.pieces(&self.look), dt)?;
+        }
+        while let Some(k) = self.leaving.iter().position(Dress::gone) {
+            let d = self.leaving.remove(k);
+            self.root.Children()?.Remove(&d.over)?;
+            self.strip.tint.Children()?.Remove(&d.under)?;
+        }
         let click = std::mem::take(&mut self.click);
         if let Some(d) = &mut self.dress {
             d.point(p.map(|p| ((p.x - self.look.at.left) as f32, (p.y - self.look.at.top) as f32)), click)?;
@@ -372,10 +382,37 @@ impl Overlay {
         self.shown && self.cover == (1., 1.) && self.strip.covers()
     }
 
+    /// Whether every piece has its frame, so that they can become one.
+    pub fn framed(&self) -> bool {
+        self.strip.framed()
+    }
+
+    /// Whether the taskbar looks as Windows makes it.
+    pub fn native(&self) -> bool {
+        self.cover.0 == self.cover.1 && self.clean() && self.leaving.is_empty()
+    }
+
+    /// Whether nothing is left of glass.
+    pub fn clean(&self) -> bool {
+        self.strip.clean()
+    }
+
+    pub fn canvas(&self) -> &Canvas {
+        &self.cv
+    }
+
+    /// Where the dots at the end of the apps are on the screen, as long as they are seen.
+    pub fn dots(&self) -> Option<RECT> {
+        let r = self.strip.dots(&self.look).filter(|_| self.shown && self.cover.1 > 0.)?;
+        let at = self.look.at;
+        Some(RECT { left: r.left + at.left, top: r.top + at.top, right: r.right + at.left, bottom: r.bottom + at.top })
+    }
+
     /// Shows or hides everything, for full-screen programs.
     pub fn visible(&mut self, on: bool) {
         if on != self.shown {
             self.shown = on;
+            self.strip.visible(on);
             unsafe {
                 let _ = ShowWindow(self.sheet.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
@@ -386,6 +423,7 @@ impl Overlay {
     pub fn raise(&self) {
         if let Some(bar) = native::hwnd() {
             self.sheet.above(bar);
+            self.strip.raise(bar);
         }
     }
 }

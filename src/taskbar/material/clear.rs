@@ -1,8 +1,7 @@
 //! Glass one can see the wallpaper through. The material of the taskbar is drawn by Explorer and cannot be made clearer, so the
 //! desktop behind it is drawn once more on top: a little softer, bent and lit at the edges like a rounded pane.
 use crate::canvas::{Canvas, Look, soft, step};
-use super::milk::{Groups, Milk};
-use crate::{config::MILK, desktop::{Behind, PAD}, native};
+use crate::{desktop::{Behind, PAD}, native};
 use std::time::{Duration, Instant};
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::RECT;
@@ -15,7 +14,29 @@ fn haze(wide: bool, down: f32) -> f32 {
     0.12 + if wide { 0.07 * (1. - down).powi(2) } else { 0. }
 }
 
+/// What the glass itself is made of, in the light and in the dark mode of Windows: blue, green, red, and how much of it hides the wallpaper.
+const LIGHT: ([f32; 3], f32) = ([255., 255., 255.], 0.32);
+const DARK: ([f32; 3], f32) = ([28., 23., 21.], 0.42);
+
+/// One colour of the wallpaper seen through it.
+fn through(p: [f32; 3], light: bool) -> [f32; 3] {
+    let (own, much) = if light { LIGHT } else { DARK };
+    std::array::from_fn(|c| p[c] + (own[c] - p[c]) * much)
+}
+
+/// Whether it is so light at a place that what lies on it has to be dark.
+pub fn pale(b: &Behind, r: RECT, light: bool) -> bool {
+    let [b, g, r] = through(b.mean(r), light);
+    0.11 * b + 0.59 * g + 0.3 * r > 140.
+}
+
 impl Behind {
+    /// The desktop as it is seen through the glass.
+    pub fn through(&self, light: bool) -> Self {
+        let tone: Vec<[u8; 3]> = (0..=255u8).map(|v| through([v as f32; 3], light).map(|v| v.round() as u8)).collect();
+        Self { w: self.w, h: self.h, px: self.px.iter().map(|p| std::array::from_fn(|c| tone[p[c] as usize][c])).collect() }
+    }
+
     /// The middle of a pane, for the whole taskbar: what is seen of it while its edges move.
     pub fn clear(&self) -> Vec<u8> {
         let (w, h) = self.size();
@@ -76,131 +97,56 @@ impl Behind {
     }
 }
 
-/// The glass of the taskbar on the screen, below everything else.
-pub struct Material {
+/// It on the screen: the glass itself, and its edges, which come when the pieces rest.
+pub struct Clear {
     cv: Canvas,
-    root: ContainerVisual,
-    clear: [(SpriteVisual, CompositionRoundedRectangleGeometry); 3], // cut to its piece, moves with it
-    rim: SpriteVisual, // the same with their edges, drawn once the pieces rest
+    glass: [(SpriteVisual, CompositionRoundedRectangleGeometry); 3], // cut to its piece, moves with it
+    rim: [(SpriteVisual, CompositionRoundedRectangleGeometry); 3], // the same with their edges, drawn once the pieces rest
     surfaces: Option<([CompositionDrawingSurface; 2], (i32, i32))>,
-    pub behind: Option<Behind>,
-    pub taken: u32, // how often that has changed
-    fresh: bool,    // it is not drawn yet
-    milk: Option<Milk>, // above the clear one
-    milky: f32,     // how much of it is seen
-    groups: Groups, // what lies together on it
+    pub fresh: bool, // there is another wallpaper, which is not drawn yet
     drawn: Option<([RECT; 3], f32)>, // the edges: where and how round
     place: ([RECT; 3], f32), // the pieces as last seen, and since when
     since: Instant,
-    pub seen: f32, // 0..1
-    edged: f32,    // how much of the edges is seen
-    stays: bool,   // it is not on its way out
-    hold: f32,     // seconds until it goes: the taskbar below gets its own shape first
+    edged: f32, // how much of the edges is seen
 }
 
-impl Material {
+impl Clear {
     pub fn new(cv: &Canvas, to: &ContainerVisual) -> Result<Self> {
-        let layer = || -> Result<SpriteVisual> {
+        let one = || -> Result<_> {
             let v = cv.c.CreateSpriteVisual()?;
             v.SetOpacity(0.)?;
             to.Children()?.InsertAtTop(&v)?;
-            Ok(v)
+            Ok((v.clone(), cv.cut(&v)?))
         };
-        let one = || layer().and_then(|v| cv.cut(&v).map(|s| (v, s)));
-        let clear = [one()?, one()?, one()?];
-        Ok(Self { cv: cv.clone(), root: to.clone(), clear, rim: layer()?, surfaces: None, behind: None, taken: 0, fresh: false, milk: None, milky: 0., groups: Groups::default(), drawn: None, place: Default::default(), since: Instant::now(), seen: 0., edged: 0., stays: false, hold: 0. })
-    }
-
-    /// What is behind the taskbar now.
-    pub fn behind(&mut self, b: Behind) {
-        self.behind = Some(b);
-        self.fresh = true;
-        self.taken += 1;
-    }
-
-    /// Whether nothing below it is to be seen.
-    pub fn covers(&self) -> bool {
-        self.seen == 1. && self.stays
-    }
-
-    /// The capsules of milk, when that is what is seen.
-    pub fn caps(&self, look: &Look) -> Option<Vec<RECT>> {
-        self.milk.as_ref().map(|m| m.shown(look)).filter(|c| look.glass && look.config.glass == MILK && !c.is_empty())
-    }
-
-    /// What lies together now.
-    pub fn group(&mut self, g: Groups) {
-        self.groups = g;
+        let glass = [one()?, one()?, one()?];
+        let rim = [one()?, one()?, one()?];
+        Ok(Self { cv: cv.clone(), glass, rim, surfaces: None, fresh: false, drawn: None, place: Default::default(), since: Instant::now(), edged: 0. })
     }
 
     /// The pieces of the bar changed, or their corners.
-    pub fn open(&self, slots: &[RECT; 3], radius: f32, unrest: [f32; 3], look: &Look) -> Result<()> {
-        let mut parts = [RECT::default(); 3];
-        for ((((_, shape), r), unrest), part) in self.clear.iter().zip(slots).zip(unrest).zip(&mut parts) {
-            // the taskbar can be a picture ahead. What is too wide lies on the very wallpaper it shows, and is not seen
-            let more = 1 + (unrest * 0.02).min(60. * look.scale) as i32;
-            let (dx, dy) = if r.right <= r.left || r.bottom <= r.top { (0, 0) } else if look.wide() { (more, 0) } else { (0, more) };
-            *part = RECT { left: r.left - dx, top: r.top - dy, right: r.right + dx, bottom: r.bottom + dy };
+    pub fn open(&self, parts: &[RECT; 3], radius: f32) -> Result<()> {
+        for ((_, shape), part) in self.glass.iter().zip(parts) {
             shape.SetOffset(Vector2 { X: part.left as f32, Y: part.top as f32 })?;
             shape.SetSize(Vector2 { X: (part.right - part.left) as f32, Y: (part.bottom - part.top) as f32 })?;
             shape.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
         }
-        self.milk.as_ref().map_or(Ok(()), |m| m.open(&parts, radius))
+        Ok(())
     }
 
-    /// One step: it comes and goes, and gets its edges when the pieces rest. True while there is something to do.
-    pub fn step(&mut self, look: &Look, size: (i32, i32), slots: [RECT; 3], bent: f32, dt: f32) -> Result<bool> {
-        // what is behind another size of the taskbar has to be taken first
-        let goal = if look.glass && self.behind.as_ref().is_some_and(|b| b.size() == size) { 1. } else { 0. };
-        let milky = (look.config.glass == MILK) as u8 as f32;
-        let before = self.milky;
-        // glass that goes stays the glass it was
-        self.milky = if goal == 0. && self.seen > 0. { self.milky } else if self.seen == 0. { milky } else { step(self.milky, milky, 4. * dt) };
-        self.stays = goal > 0.;
-        self.hold = if self.stays { 0.1 } else { self.hold - dt };
-        if self.stays || self.hold <= 0. || !look.config.trim {
-            self.seen = step(self.seen, goal, 4.5 * dt);
-        }
-        let mut busy = self.seen != goal || self.milky != before;
-        if goal == 0. && self.seen == 0. || self.milky == 0. {
-            if let Some(m) = self.milk.take() {
-                self.root.Children()?.Remove(&m.root)?;
+    /// It is not used: nothing is kept.
+    pub fn forget(&mut self) -> Result<()> {
+        if self.surfaces.take().is_some() {
+            self.drawn = None;
+            for (v, _) in self.glass.iter().chain(&self.rim) {
+                v.SetBrush(None)?;
             }
         }
-        if goal == 0. && self.seen == 0. || self.milky == 1. {
-            // not used: nothing is kept
-            if self.surfaces.take().is_some() {
-                self.drawn = None;
-                for v in self.clear.iter().map(|c| &c.0).chain([&self.rim]) {
-                    v.SetBrush(None)?;
-                }
-            }
-        }
-        if goal == 0. && self.seen == 0. {
-            if look.config.glass == 0 {
-                self.behind = None;
-            }
-            return Ok(busy);
-        }
-        if self.milky > 0. && self.behind.as_ref().is_some_and(|b| b.size() == size) {
-            if self.milk.is_none() {
-                self.milk = Some(Milk::new(&self.cv, &self.root)?);
-                self.open(&slots, bent, [0.; 3], look)?;
-            }
-            if let (Some(m), Some(b)) = (&mut self.milk, &self.behind) {
-                m.draw(b, self.taken, look)?;
-                busy |= m.step(&self.groups, look, dt)?;
-                m.root.SetOpacity(soft(self.seen) * soft(self.milky))?;
-            }
-        }
-        if self.milky < 1. {
-            busy |= self.pane(look, size, slots, bent, goal, dt)?;
-        }
-        Ok(busy)
+        Ok(())
     }
 
-    /// The same for clear glass.
-    fn pane(&mut self, look: &Look, size: (i32, i32), slots: [RECT; 3], bent: f32, goal: f32, dt: f32) -> Result<bool> {
+    /// One step, on `b`. `seen`: how much there is of it, `stays`: it is not on its way out. True while there is something to do.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(&mut self, b: &Behind, size: (i32, i32), (slots, bent): ([RECT; 3], f32), sides: [f32; 3], (seen, stays): (f32, bool), look: &Look, dt: f32) -> Result<bool> {
         if self.surfaces.as_ref().is_none_or(|s| s.1 != size) {
             let (w, h) = (size.0 as f32, size.1 as f32);
             let one = |all: &[&SpriteVisual]| -> Result<CompositionDrawingSurface> {
@@ -211,10 +157,10 @@ impl Material {
                 }
                 Ok(s)
             };
-            self.surfaces = Some(([one(&self.clear.each_ref().map(|c| &c.0))?, one(&[&self.rim])?], size));
+            self.surfaces = Some(([one(&self.glass.each_ref().map(|c| &c.0))?, one(&self.rim.each_ref().map(|c| &c.0))?], size));
             self.fresh = true;
         }
-        let (Some(b), Some(([clear, rim], _))) = (&self.behind, &self.surfaces) else { return Ok(false) };
+        let Some(([clear, rim], _)) = &self.surfaces else { return Ok(false) };
         if self.fresh && b.size() == size {
             self.fresh = false;
             self.cv.fill(clear, size.0, size.1, &b.clear())?;
@@ -226,7 +172,7 @@ impl Material {
         }
         if self.drawn != Some(place) {
             self.edged = 0.; // those of another place
-            if goal > 0. && self.since.elapsed() > Duration::from_millis(40) {
+            if stays && self.since.elapsed() > Duration::from_millis(40) {
                 let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
                 for r in whole(slots) {
                     // the long bar ends at the edges of the screen: there its glass goes on, and only the free edge is lit
@@ -234,16 +180,20 @@ impl Material {
                     b.pane(&mut px, size.0, r, bent, look.scale);
                 }
                 self.cv.fill(rim, size.0, size.1, &px)?;
+                for ((_, s), r) in self.rim.iter().zip(slots) {
+                    s.SetOffset(Vector2 { X: r.left as f32, Y: r.top as f32 })?;
+                    s.SetSize(Vector2 { X: (r.right - r.left) as f32, Y: (r.bottom - r.top) as f32 })?;
+                }
                 self.drawn = Some(place);
             }
         } else {
             self.edged = step(self.edged, 1., 6. * dt);
         }
-        for (v, _) in &self.clear {
-            v.SetOpacity(soft(self.seen))?;
+        for (((v, _), (rim, _)), side) in self.glass.iter().zip(&self.rim).zip(sides) {
+            v.SetOpacity(soft(seen) * soft(side))?;
+            rim.SetOpacity(soft(seen) * soft(self.edged) * soft(side))?;
         }
-        self.rim.SetOpacity(soft(self.seen) * soft(self.edged))?;
-        Ok(goal > 0. && (self.drawn != Some(place) || self.edged < 1.))
+        Ok(stays && (self.drawn != Some(place) || self.edged < 1.))
     }
 }
 
@@ -310,6 +260,29 @@ mod tests {
         assert_eq!(whole([r(150, 180), r(0, 150), r(180, 200)]), [r(0, 200)], "in any order");
         let (bar, screen) = (RECT { left: 0, top: 952, right: 200, bottom: 1000 }, RECT { left: 0, top: 0, right: 200, bottom: 1000 });
         assert_eq!(beyond(r(0, 200), bar, screen), RECT { left: -PAD, top: 0, right: 200 + PAD, bottom: 48 + PAD });
+    }
+
+    #[test]
+    fn light_and_dark_can_be_told_apart_on_every_wallpaper_and_it_is_still_seen() {
+        for v in (0..=255).step_by(15) {
+            let (light, dark) = (even(v).through(true).bright(), even(v).through(false).bright());
+            assert!(light - dark > 60., "{v}: {light} {dark}");
+        }
+        for light in [true, false] {
+            assert!(even(255).through(light).bright() - even(0).through(light).bright() > 140.);
+        }
+    }
+
+    #[test]
+    fn text_goes_by_the_glass_it_is_on() {
+        let r = RECT { left: 10, top: 5, right: 100, bottom: 40 };
+        for v in (0..=255).step_by(5) {
+            for light in [true, false] {
+                let bright = even(v).through(light).bright();
+                assert!((bright - 140.).abs() < 1. || pale(&even(v), r, light) == (bright > 140.), "{v} {light}");
+            }
+        }
+        assert!(pale(&even(110), r, true) && !pale(&even(180), r, false), "each mode has its own text on what is neither light nor dark");
     }
 
     #[test]

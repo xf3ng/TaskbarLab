@@ -143,6 +143,12 @@ impl Stage {
         self.slots.iter().flat_map(|s| [&s.0, &s.1]).chain([&self.radius]).all(|m| m.at == m.goal)
     }
 
+    /// Whether it is as good as there: what comes next can begin.
+    pub fn near(&self) -> bool {
+        let far = |m: &Move| (m.at - m.goal).abs();
+        self.slots.iter().flat_map(|s| [&s.0, &s.1]).all(|m| far(m) < 6. * self.scale) && far(&self.radius) < 1.5 * self.scale
+    }
+
     pub fn radius(&self) -> i32 {
         self.bend().round() as i32
     }
@@ -278,16 +284,17 @@ fn reach(mut r: RECT, by: i32, (long, thick): (i32, i32), (side, near): (bool, b
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use crate::taskbar::plan;
     use crate::native::Button;
 
-    fn state(widgets: bool) -> State {
+    pub fn state(widgets: bool) -> State {
         let b = |a, z| Button { id: "x".into(), name: String::new(), rect: RECT { left: a, top: 1000, right: z, bottom: 1048 } };
         State { bar: RECT { left: 0, top: 1000, right: 2000, bottom: 1048 }, widgets: if widgets { vec![b(6, 150)] } else { vec![] }, tray: vec![b(1700, 2000)], ..Default::default() }
     }
 
-    fn app(left: i32, right: i32) -> crate::state::App {
+    pub fn app(left: i32, right: i32) -> crate::state::App {
         let button = Button { id: "x".into(), name: String::new(), rect: RECT { left, top: 1000, right, bottom: 1048 } };
         crate::state::App { button, windows: 0, mark: Default::default(), lit: 0., tint: None, badge: None, empty: false, native: None }
     }
@@ -310,6 +317,15 @@ mod tests {
             let [_, a, t] = of(right).1;
             assert!(a.unwrap().1 < t.unwrap().0 && a.unwrap().1 > right as f32, "{right}");
         }
+    }
+
+    #[test]
+    fn from_one_layout_in_pieces_to_another_nothing_moves() {
+        crate::bar::enter("in focus".into());
+        let l = { let mut l = state(true); l.apps = vec![app(700, 1300)]; l };
+        let of = |k: usize| { plan::set(k); let mut s = Stage::new(l.bar, 1.); s.aim(&l, !plan::now().parts); settle(&mut s); (s.slots(), s.radius()) };
+        let all: Vec<_> = (0..plan::PLANS.len()).filter(|k| plan::PLANS[*k].parts).map(of).collect();
+        assert!(all.len() > 1 && all.iter().all(|a| *a == all[0]));
     }
 
     #[test]

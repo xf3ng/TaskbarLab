@@ -2,10 +2,12 @@
 //! what `system` has seen to what is drawn, `overlay`, in a loop that sleeps nearly always.
 //!
 //!   mod      the loop, one step after the other
+//!   order    what comes first when the taskbar changes its look
 //!   pointer  what the mouse does on the taskbar: pressing, moving and pulling out a button
 //!   guard    puts the taskbar back when the program is gone without having done so
 //!   screens  the same for the taskbars of the other screens, a thread for each
 pub mod guard;
+mod order;
 mod pointer;
 pub mod screens;
 
@@ -14,6 +16,8 @@ use crate::canvas::PACE;
 use crate::theme::{HANG, TAIL};
 use crate::sense::{self, Cue, Update, covered, idle, ring};
 use crate::state::State;
+use crate::taskbar::plan;
+use crate::tiles::Tiles;
 use pointer::Pointer;
 use screens::Screens;
 use std::sync::atomic::Ordering::Relaxed;
@@ -182,6 +186,7 @@ struct Session<'a> {
     looked: Instant,
     checked: Instant,
     task_view: TaskView,
+    tiles: Option<Tiles>,
     lamps: Instant,
     fell: Instant,
 }
@@ -197,8 +202,9 @@ impl<'a> Session<'a> {
         log!("turn {turn}: bar {:?}, scale {scale:.2}, display {dpi:.2}, {} buttons", first.bar, first.apps.len());
         let light = light::bar();
         here().light.store(light, Relaxed);
-        here().glass.store(set.glass > 0, Relaxed);
+        desk(&set);
         here().tail.store(tail(&set, first.bar), Relaxed);
+        plan::set(set.layout);
         ring(&[Cue::Row, Cue::Colors]); // the first looks follow each other closely
         let (tx, news) = mpsc::channel();
         let out = tx.clone();
@@ -221,7 +227,7 @@ impl<'a> Session<'a> {
         Ok(Self {
             mode, screens, tray, home: first.bar, scale, dpi, grip: (20.0 * scale) as i32, set, seen, light, news, shown: None, later: None, colors: None, tinted: false, over, follow: Follow::new(), stage, pointer: Pointer::new(),
             ready: false, rested: false, shaped: false, open: true, covering: false, full: false, away: false, sliding: false, resized: None, resets: 0,
-            began: now, tick: now, looked: now, checked: now, task_view: TaskView::new(), lamps: now, fell: now,
+            began: now, tick: now, looked: now, checked: now, task_view: TaskView::new(), tiles: None, lamps: now, fell: now,
         })
     }
 
@@ -240,6 +246,7 @@ impl<'a> Session<'a> {
         self.slide(bar);
         self.screens.look(self.mode);
         self.settings()?;
+        self.arrange()?;
         self.hear()?;
         self.shape(dt)?;
         self.look();
@@ -250,9 +257,8 @@ impl<'a> Session<'a> {
             guard::start();
         }
         self.shaped |= self.stage.reach(covers);
-        // it is seen again only when it has its own shape
-        if covers || !self.shaped && self.stage.trimmed() {
-            shape::veil(covers);
+        if let Some(on) = order::veil(covers, !self.shaped && self.stage.trimmed()) {
+            shape::veil(on);
         }
         self.decorate()?;
         if self.draw(dt)? {
@@ -358,21 +364,51 @@ impl<'a> Session<'a> {
         }
         let Some(new) = config::newer(&mut self.seen) else { return Ok(()) };
         self.set = new;
-        here().tail.store(tail(&self.set, native::bar_rect()), Relaxed);
-        let glass = self.set.glass > 0;
-        if here().glass.swap(glass, Relaxed) != glass {
+        let began = Instant::now();
+        self.dress()?;
+        log!("the new look took {} ms", began.elapsed().as_millis());
+        Ok(())
+    }
+
+    /// Goes over to what is wanted now.
+    fn dress(&mut self) -> Result<()> {
+        if let Some(next) = if self.ready { self.next() } else { Some(self.set.layout) } {
+            plan::set(next);
+        }
+        self.make_room();
+        if desk(&self.set) {
             ring(&[Cue::Row, Cue::Colors]);
         }
         if let Some(f) = &self.shown {
-            self.stage.aim(f, !self.set.trim || !self.ready);
+            self.stage.aim(f, !plan::now().parts || !self.ready);
             if !self.ready {
                 self.stage.arrive(); // the long bar until ours is there
             }
         }
-        let began = Instant::now();
-        self.show()?;
-        log!("the new look took {} ms", began.elapsed().as_millis());
-        Ok(())
+        self.show()
+    }
+
+    /// For what a theme hangs beside the apps. Pieces that are about to become one do not move for that before.
+    fn make_room(&self) {
+        if plan::PLANS[self.set.layout].parts || !plan::now().parts {
+            here().tail.store(tail(&self.set, native::bar_rect()), Relaxed);
+        }
+    }
+
+    /// The layout it can go on to now.
+    fn next(&self) -> Option<usize> {
+        order::next(plan::number(), self.set.layout, self.set.glass > 0, self.over.framed(), self.over.clean(), self.stage.near())
+    }
+
+    /// The rest of the way to another layout.
+    fn arrange(&mut self) -> Result<()> {
+        let Some(next) = self.next() else { return Ok(()) };
+        plan::set(next);
+        self.make_room();
+        if let Some(f) = &self.shown {
+            self.stage.aim(f, !plan::now().parts || !self.ready);
+        }
+        self.show()
     }
 
     // ---------------------------------------------------------------- what has been seen
@@ -413,7 +449,7 @@ impl<'a> Session<'a> {
         if old.map_or(0, |l| l.holes()) != f.holes() {
             log!("Windows shows {} buttons without their icon", f.holes());
         }
-        self.stage.aim(&f, !self.set.trim || !self.ready);
+        self.stage.aim(&f, !plan::now().parts || !self.ready);
         if !self.ready {
             self.stage.arrive(); // the long bar of Windows, from which ours folds up
         }
@@ -491,7 +527,7 @@ impl<'a> Session<'a> {
             if !self.ready {
                 self.ready = true;
                 log!("ours is there");
-                self.stage.aim(f, !self.set.trim);
+                self.stage.aim(f, !plan::now().parts);
             }
         }
         if !self.ready {
@@ -538,25 +574,42 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// The tiles, on the main screen and a taskbar that lies.
+    fn tiles(&mut self, dt: f32) -> Result<bool> {
+        let bar = native::bar_rect();
+        let want = self.set.tiles && self.ready && here().screen.is_none() && bar.right - bar.left > bar.bottom - bar.top;
+        if want != self.tiles.is_some() {
+            self.tiles = if want { Some(Tiles::new(self.over.canvas())?) } else { None };
+        }
+        let Some(t) = &mut self.tiles else { return Ok(false) };
+        t.follow(self.over.dots(), !self.full && !self.away, self.dpi, self.light);
+        t.step(dt)
+    }
+
     /// One step of everything that moves. True while something does.
     fn draw(&mut self, dt: f32) -> Result<bool> {
         let mut busy = self.ready && self.over.tick(self.pointer.free(), dt)?;
         busy |= !self.stage.resting() || !self.open || self.sliding || self.pointer.carrying;
         self.task_view.above(&self.over);
-        busy |= here().screen.is_none() && panel::step(dt);
+        busy |= self.tiles(dt)?;
+        if here().screen.is_none() {
+            busy |= panel::step(dt);
+        }
         Ok(busy)
     }
 
     /// Nothing is to be done: a look at the pointer now and then, more often while it moves. Any message ends the wait early.
     fn rest(&self) {
         let since = self.pointer.since.elapsed();
-        let mut left = if self.task_view.climbs() || self.pointer.near && since < Duration::from_millis(400) || self.pointer.moving() {
+        let mut left = if self.tiles.as_ref().is_some_and(Tiles::is_open) || here().screen.is_none() && panel::runs() {
+            33
+        } else if self.task_view.climbs() || self.pointer.near && since < Duration::from_millis(400) || self.pointer.moving() {
             8
         } else if self.pointer.on_bar || since < Duration::from_millis(1000) || self.covering != self.full {
             33
         } else if self.set.fall().is_some() && idle() < 60_000 {
             95
-        } else if idle() > 2000 && !self.set.trim {
+        } else if idle() > 2000 && !plan::now().parts {
             400
         } else {
             200
@@ -571,26 +624,47 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Back to the long bar with the system's own look, so that nothing jumps when it takes over again.
+    /// Back to the long bar with the system's own look, so that nothing jumps when it takes over again. It goes the same way as with the
+    /// settings: one thing after the other. Those are kept as they are.
     fn leave(&mut self) -> Result<()> {
-        let (true, false, Some(f)) = (self.ready && !self.full, here().again.load(Relaxed), &self.shown) else { return Ok(()) };
+        if !self.ready || self.full || self.away || here().again.load(Relaxed) {
+            return Ok(());
+        }
+        let began = Instant::now();
+        self.set = Config { lang: self.set.lang, ..Config::default() };
+        self.dress()?;
+        while !(plan::number() == self.set.layout && self.stage.resting() && self.over.native()) && began.elapsed() < Duration::from_millis(1500) {
+            if !self.step()? {
+                return Ok(());
+            }
+        }
+        log!("the look of Windows is back after {} ms", began.elapsed().as_millis());
+        let Some(f) = &self.shown else { return Ok(()) };
         shape::veil(false);
         self.stage.reach(false);
         self.over.flatten();
         self.stage.aim(f, true);
-        let (began, mut last) = (Instant::now(), Instant::now());
+        let mut last = Instant::now();
         loop {
             let dt = last.elapsed().as_secs_f32().min(0.05);
             last = Instant::now();
             self.stage.step(dt * PACE);
             self.unfold()?;
             let busy = self.over.tick(None, dt)?;
-            if !busy && self.stage.resting() || began.elapsed() > Duration::from_millis(1300) {
+            if !busy && self.stage.resting() || began.elapsed() > Duration::from_millis(2000) {
                 return Ok(());
             }
             next_picture();
         }
     }
+}
+
+/// Whether the desktop behind the taskbar is wanted, and for what. True when that is something new.
+fn desk(c: &Config) -> bool {
+    let bare = c.glass == 0 && plan::PLANS[c.layout].sides == plan::Sides::Pointer;
+    here().bare.store(bare, Relaxed);
+    let glass = c.glass > 0 || bare;
+    here().glass.swap(glass, Relaxed) != glass
 }
 
 /// The room a theme needs for what hangs there.

@@ -21,7 +21,7 @@ mod icons;
 mod image;
 mod items;
 mod overlay;
-mod skin;
+mod tiles;
 mod taskbar;
 mod theme;
 // what the user can change
@@ -33,7 +33,7 @@ use icons::{hand::follow, icon::picture as icon};
 use items::{search, shown};
 use settings::{config, menu, panel};
 use system::{badge, bar, desktop, frame, light, listen, log, mouse, native, row, sense, shape, state, tray, window};
-use taskbar::layout;
+use taskbar::{layout, material::skin};
 
 use bar::QUIT;
 use std::sync::atomic::Ordering::Relaxed;

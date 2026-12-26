@@ -69,6 +69,7 @@ pub struct Icons {
     banged: bool,
     tried: HashMap<String, (u32, Instant)>, // how often a file was looked for, for an app without a picture
     shares: HashMap<String, f32>, // how much of its real size every icon has
+    taken: HashMap<String, Image>, // what the icons without a picture of their own were taken from
     badges: HashMap<String, Image>, // as they are drawn
     glow: (f32, f32), // how strong the system lights up the button of the window in front and the one under the pointer
     pills: [Mark; 2], // the mark of an app that runs and of the one in front, as last seen
@@ -82,6 +83,9 @@ pub struct Icons {
     began: Instant, // at first every app is new
     hand: Option<pulled::Hand>,
 }
+
+/// How much of an icon has to be something else before ours is changed.
+const OTHER: f32 = 0.12;
 
 /// Whether the icons have a thickness.
 fn solid(look: &Look) -> bool {
@@ -106,18 +110,18 @@ impl Icons {
     pub fn new(cv: &Canvas, body: &ContainerVisual) -> Result<Self> {
         let plates = cv.group(body)?; // below the icons to come
         Ok(Self {
-            cv: cv.clone(), tab: tab::Tab::new(cv, &plates)?, peek: peek::Peek::new(cv, &plates)?, items: Items::new(cv, &plates)?, plates, body: body.clone(), spots: HashMap::new(), pieces: vec![], pictures: HashMap::new(), shelf: HashMap::new(), bits: Bits::new(cv, body)?, fence: RECT::default(), opened: None, parts: None, banged: false, tried: HashMap::new(), shares: HashMap::new(), badges: HashMap::new(),
+            cv: cv.clone(), tab: tab::Tab::new(cv, &plates)?, peek: peek::Peek::new(cv, &plates)?, items: Items::new(cv, &plates)?, plates, body: body.clone(), spots: HashMap::new(), pieces: vec![], pictures: HashMap::new(), shelf: HashMap::new(), bits: Bits::new(cv, body)?, fence: RECT::default(), opened: None, parts: None, banged: false, tried: HashMap::new(), shares: HashMap::new(), badges: HashMap::new(), taken: HashMap::new(),
             glow: (0., 0.), pills: Default::default(), accent: [0., 120., 212.], front: None, fore: None, pace: (None, 0.), pressed: false, tapped: None, began: Instant::now(), drag: None, hand: None,
         })
     }
 
     /// The pieces of the bar as they are now: what flies off an icon stays over that of the apps.
-    pub fn fence(&mut self, pieces: &[RECT], look: &Look) -> Result<()> {
+    pub fn fence(&mut self, pieces: &[(RECT, f32)], look: &Look) -> Result<()> {
         let Some(x) = self.pieces.iter().find(|p| p.leaf()).map(|p| p.motion.at.0 as i32).filter(|_| look.wide()) else { return Ok(()) };
-        match pieces.iter().find(|r| r.left <= x && x < r.right) {
-            Some(r) if *r != self.fence => {
-                self.fence = *r;
-                self.bits.fence(*r, look.at.right - look.at.left)
+        match pieces.iter().map(|r| r.0).find(|r| r.left <= x && x < r.right) {
+            Some(r) if r != self.fence => {
+                self.fence = r;
+                self.bits.fence(r, look.at.right - look.at.left)
             }
             _ => Ok(()),
         }
@@ -198,14 +202,18 @@ impl Icons {
             let native = b.native.as_ref();
             let made = self.picture(&b.id, s as usize * 2, look, native, f);
             let style = 1 + 2 * config.theme as u64 + solid(look) as u64;
-            // a native picture is taken anew all the time and never quite the same: the first good one stays
+            // a native picture is taken anew all the time and never quite the same: one stays until it is really another
+            let other = native.is_some_and(|i| b.badge.is_none() && self.taken.get(&b.id).is_some_and(|t| t.apart(i) > OTHER));
             let face = if made.is_some() { style } else if native.is_some() { style + 1000 } else { 0 };
-            let same = at.is_some_and(|i| self.pieces[i].face == face || made.is_none() && native.is_none());
+            let same = at.is_some_and(|i| self.pieces[i].face == face && (made.is_some() || !other) || made.is_none() && native.is_none());
             if let (Some(i), true) = (at, same) {
                 let p = &mut self.pieces[i];
                 p.area = b.rect;
                 p.motion.go((x, y));
             } else {
+                if let (None, Some(i)) = (&made, native) {
+                    self.taken.insert(b.id.clone(), i.clone());
+                }
                 let heap = match (&made, native) { (Some(m), _) => m.2.clone(), (None, Some(i)) => self.heap(i, look), _ => None };
                 let corner = match (&made, native) { (Some(m), _) => m.3, (None, Some(i)) => crackers::corner(i), _ => (-0.4, -0.4) };
                 let to = self.spot(&b.id)?.below;

@@ -1,7 +1,7 @@
 //! Milky glass: of the wallpaper only its colours are left, so that whatever lies on it can be read. A quiet band is the base of the
 //! long bar; the widgets, the apps and the tray lie on it in a capsule each, and inside of one there are only fine lines. Cut in
 //! pieces the bar has no band, and the capsules stay as they are. Text is dark on the light one and white on the dark one, always.
-use super::layout::{APPS, INSET, ROUND, grip, pad, pieces};
+use crate::taskbar::{layout::{APPS, INSET, ROUND, grip, pad, pieces}, plan};
 use crate::canvas::{Canvas, Look, PACE, color, ends, soft, step};
 use crate::{desktop::Behind, frame, state::State};
 use windows::UI::Composition::*;
@@ -117,7 +117,8 @@ pub struct Milk {
     bands: [Part; 3],
     caps: [Capsule; 3],
     rules: Vec<(SpriteVisual, RECT)>,
-    drawn: Option<(u32, bool, (i32, i32))>, // for which desktop, light, the size
+    sides: [f32; 3], // how much is seen of each of them
+    drawn: Option<(u32, bool, (i32, i32))>, // for which desktop, light and size
     parted: f32, // 0 = the long bar, 1 = pieces
     fresh: bool,
 }
@@ -135,13 +136,14 @@ impl Milk {
             Ok(Capsule { inside, edge, at: (0., 0.), seen: 0. })
         };
         let caps = [one()?, one()?, one()?];
-        Ok(Self { cv: cv.clone(), root, band, bands, caps, rules: vec![], drawn: None, parted: -1., fresh: true })
+        Ok(Self { cv: cv.clone(), root, band, bands, caps, rules: vec![], sides: [1.; 3], drawn: None, parted: -1., fresh: true })
     }
 
     /// Draws it for another desktop, light or size.
     pub fn draw(&mut self, b: &Behind, taken: u32, look: &Look) -> Result<()> {
         let size = b.size();
-        if self.drawn == Some((taken, look.light, size)) {
+        let now = Some((taken, look.light, size));
+        if self.drawn == now {
             return Ok(());
         }
         let m = spread(b, frame::dpi());
@@ -173,7 +175,7 @@ impl Milk {
             grid.SetSource(&brush)?;
             c.edge.SetBrush(&grid)?;
         }
-        (self.drawn, self.fresh) = (Some((taken, look.light, size)), true);
+        (self.drawn, self.fresh) = (now, true);
         self.rules.iter_mut().for_each(|r| r.1 = RECT::default());
         Ok(())
     }
@@ -187,18 +189,20 @@ impl Milk {
     }
 
     /// The capsules as they are now.
-    pub fn shown(&self, look: &Look) -> Vec<RECT> {
+    pub fn shown(&self, look: &Look) -> [Option<RECT>; 3] {
         let deep = look.at.bottom - look.at.top;
         let by = (INSET * look.scale).round() as i32;
-        self.caps.iter().filter(|c| c.seen > 0.5).map(|c| RECT { left: c.at.0.round() as i32, top: by, right: c.at.1.round() as i32, bottom: deep - by }).collect()
+        self.caps.each_ref().map(|c| (c.seen > 0.5).then(|| RECT { left: c.at.0.round() as i32, top: by, right: c.at.1.round() as i32, bottom: deep - by }))
     }
 
-    /// One step. True while something moves.
-    pub fn step(&mut self, g: &Groups, look: &Look, dt: f32) -> Result<bool> {
-        let (wide, trim) = (look.wide(), look.config.trim);
+    /// One step. True while something moves. `sides`: how much is to be seen of each capsule.
+    pub fn step(&mut self, g: &Groups, sides: [f32; 3], look: &Look, dt: f32) -> Result<bool> {
+        let (wide, trim) = (look.wide(), plan::now().parts);
         let goal = if trim { 1. } else { 0. };
         let first = self.parted < 0.;
         let mut busy = std::mem::take(&mut self.fresh);
+        let other = std::mem::replace(&mut self.sides, sides) != sides;
+        busy |= other;
         if self.parted != goal {
             self.parted = if first { goal } else { step(self.parted, goal, 3.5 * dt) };
             self.band.SetOpacity(1. - soft(self.parted))?;
@@ -227,10 +231,11 @@ impl Milk {
             c.inside.put(r, round)?;
             c.edge.SetOffset(Vector3 { X: (r.left - out) as f32, Y: (r.top - out) as f32, Z: 0. })?;
             c.edge.SetSize(Vector2 { X: (r.right - r.left + 2 * out).max(0) as f32, Y: (r.bottom - r.top + 2 * out).max(0) as f32 })?;
-            c.inside.v.SetOpacity(soft(seen))?;
-            c.edge.SetOpacity(soft(seen))?;
+            c.inside.v.SetOpacity(soft(seen) * soft(sides[k]))?;
+            c.edge.SetOpacity(soft(seen) * soft(sides[k]))?;
         }
-        if self.rules.len() != g.rules.len() || self.rules.iter().zip(&g.rules).any(|(a, b)| a.1 != *b) {
+        let anew = self.rules.len() != g.rules.len() || self.rules.iter().zip(&g.rules).any(|(a, b)| a.1 != *b);
+        if anew {
             for (v, _) in self.rules.drain(..) {
                 self.root.Children()?.Remove(&v)?;
             }
@@ -239,6 +244,12 @@ impl Milk {
                 let v = self.cv.sprite(&self.root, &ink.cast()?, (r.right - r.left) as f32, (r.bottom - r.top) as f32)?;
                 v.SetOffset(Vector3 { X: r.left as f32, Y: r.top as f32, Z: 0. })?;
                 self.rules.push((v, *r));
+            }
+        }
+        if anew || other {
+            for (v, r) in &self.rules {
+                let on = g.caps.iter().zip(sides).find(|(c, _)| c.is_some_and(|c| { let ((a, b), x) = (ends(&c, wide), ends(r, wide).0); a <= x && x < b }));
+                v.SetOpacity(soft(on.map_or(1., |o| o.1)))?;
             }
         }
         Ok(busy)
@@ -296,6 +307,13 @@ mod tests {
     fn stripes() -> Behind {
         let (w, h) = (300 + 80, 48 + 80);
         Behind { w, h, px: (0..w * h).map(|i| [if i % w / 26 % 2 == 0 { 255 } else { 10 }; 3]).collect() }
+    }
+
+    #[test]
+    fn a_restless_wallpaper_is_told_from_a_quiet_one() {
+        let r = RECT { left: 0, top: 0, right: 300, bottom: 48 };
+        let slope = Behind { px: (0..380 * 128).map(|i| [60 + (i % 380 / 16) as u8; 3]).collect(), ..stripes() };
+        assert_eq!((stripes().rough(r), slope.rough(r)), (1., 0.));
     }
 
     #[test]

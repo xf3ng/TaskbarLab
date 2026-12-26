@@ -7,15 +7,23 @@ use windows::core::{PCWSTR, w};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct T(pub &'static str, pub &'static str, pub &'static str);
 
-/// The choices: as Windows has it, or one of them, each in its own words.
-pub const LANGS: [T; 4] = [T("自动", "自動", "Auto"), T("简体", "简体", "简体"), T("繁體", "繁體", "繁體"), T("English", "English", "English")];
+/// The choices, as they are kept: as Windows has it, or one of them.
 pub const LANG_KEYS: [&str; 4] = ["auto", "zh-Hans", "zh-Hant", "en"];
 
 thread_local! { static NOW: Cell<usize> = const { Cell::new(0) }; } // all there is to read is shown by one thread
 
-/// `choice`: the place in LANGS.
+/// `choice`: the place in LANG_KEYS.
 pub fn speak(choice: usize) {
-    NOW.set(if choice > 0 { choice - 1 } else { of_windows(unsafe { GetUserDefaultUILanguage() }) });
+    NOW.set(if choice > 0 { choice - 1 } else { of_system() });
+}
+
+/// Which of the three is spoken, and which it is in Windows.
+pub fn now() -> usize {
+    NOW.get()
+}
+
+pub fn of_system() -> usize {
+    of_windows(unsafe { GetUserDefaultUILanguage() })
 }
 
 fn of_windows(id: u16) -> usize {
@@ -25,10 +33,6 @@ fn of_windows(id: u16) -> usize {
         (4, _) => 0,
         _ => 2,
     }
-}
-
-pub fn english() -> bool {
-    NOW.get() == 2
 }
 
 /// The font of the language, and its name for DirectWrite.
