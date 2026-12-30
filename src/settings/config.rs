@@ -1,8 +1,7 @@
 //! What the user can change. settings.ini next to the program keeps what is to be there at every start; whatever else is changed lasts
 //! until the program ends.
-use super::words::{LANG_KEYS, T};
-use crate::taskbar::plan::PLANS;
-use crate::light;
+use super::{keys::Keys, words::{LANG_KEYS, T}};
+use crate::{hue, light};
 use crate::theme::{FLAKES, Fall, PETALS, THEMES, Theme};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -19,10 +18,20 @@ pub const GLASS: [T; 3] = [T("原生", "原生", "Native"), T("奶玻璃", "奶�
 const GLASS_KEYS: [usize; 3] = [0, 2, 1]; // in the file clear glass is still 1, as it was before they changed places
 pub const MILK: usize = 1;
 
+/// How many layouts and materials there are to choose from, the first ones of `PLANS` and `GLASS`. The focus layout and liquid glass are put
+/// away: they work as they did, but nobody is offered them. Who had chosen one gets what is nearest, the split layout and frosted glass.
+pub const LAYOUTS: usize = 2;
+pub const GLASSES: usize = 2;
+
 /// How the state of an app is told: as Windows does it, or the one in front merges with its window.
 pub const MARKS: [T; 2] = [T("原生", "原生", "Native"), T("融合", "融合", "Merged")];
 const MARK_KEYS: [&str; 2] = ["native", "merged"];
 pub const NATIVE: usize = 0;
+
+/// Where the keys are in the file, and what they are until somebody says otherwise: F1, F3 and F8, which few programs miss.
+pub const KEYED: usize = 3;
+const KEY_KEYS: [&str; KEYED] = ["shot", "pin", "card"];
+const KEYS: [Keys; KEYED] = [Keys { mods: 0, vk: 0x70 }, Keys { mods: 0, vk: 0x72 }, Keys { mods: 0, vk: 0x77 }];
 pub const MERGED: usize = 1;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -30,21 +39,32 @@ pub struct Config {
     // the taskbar
     pub layout: usize, // the place in PLANS
     pub glass: usize, // its material, the place in GLASS
+    pub color: usize, // of the glass, the place in `hue::KEYS`
     // the icons
     pub depth: bool,  // 2.5D instead of flat
     pub mark: usize,  // what tells their state, the place in MARKS
     pub pull: bool,   // one that is pulled out brings its window to a place on the screen
     pub tiles: bool,  // the dots at the end of the row open six tiles
+    pub island: bool, // a small piece beside them says what is played and how the time goes
     // both
     pub theme: usize, // 0 = none, else the place in THEMES plus one
     pub falling: usize, // the place in FALLS
     pub lang: usize, // the place in LANG_KEYS
+    pub keys: [Keys; KEYED], // for a picture of the screen, for pinning the copied one, and for the card of the island
 }
 
 /// All as Windows has it: whatever is different is for the user to say.
 impl Default for Config {
     fn default() -> Self {
-        Self { depth: false, layout: 0, glass: 0, mark: NATIVE, pull: false, tiles: false, theme: 0, falling: 0, lang: 0 }
+        Self { depth: false, layout: 0, glass: 0, color: 0, mark: NATIVE, pull: false, tiles: false, island: false, theme: 0, falling: 0, lang: 0, keys: KEYS }
+    }
+}
+
+impl Config {
+    /// What the very first start begins with: the taskbar as Windows has it, and the island, where all of that can be changed. A file that says
+    /// nothing about the island is from somebody who has never switched it on, and nothing comes by itself there.
+    pub fn first() -> Self {
+        Self { island: true, ..Self::default() }
     }
 }
 
@@ -93,25 +113,31 @@ impl Config {
             let (on, n) = (v.trim() == "1", v.trim().parse::<f32>().ok().filter(|n| n.is_finite()).unwrap_or(1.));
             match k.trim() {
                 "depth" => c.depth = on,
-                "trim" => c.layout = (n.max(0.) as usize).min(PLANS.len() - 1),
-                "glass" => c.glass = GLASS_KEYS[(n.max(0.) as usize).min(GLASS.len() - 1)],
+                "trim" => c.layout = (n.max(0.) as usize).min(LAYOUTS - 1),
+                "glass" => c.glass = GLASS_KEYS[(n.max(0.) as usize).min(GLASS.len() - 1)].min(GLASSES - 1),
+                "color" => c.color = hue::KEYS.iter().position(|k| *k == v.trim()).unwrap_or(0),
                 // there were lamps once, which came close to those of Windows
                 "mark" => c.mark = if matches!(v.trim(), "native" | "win11" | "lamps" | "1") { NATIVE } else { MERGED },
                 "pull" => c.pull = on,
                 "tiles" => c.tiles = on,
+                "island" => c.island = on,
                 "theme" => c.theme = THEMES.iter().position(|t| t.key == v.trim()).map_or(0, |i| i + 1),
                 // it was a number once, and 1 went with the theme
                 "falling" => c.falling = match v.trim() { "2" => 1, "3" => 2, v => FALL_KEYS.iter().position(|k| *k == v).unwrap_or(0) },
                 "lang" => c.lang = LANG_KEYS.iter().position(|k| *k == v.trim()).unwrap_or(0),
-                _ => {}
+                k => if let Some(i) = KEY_KEYS.iter().position(|n| *n == k) { c.keys[i] = Keys::read(v).unwrap_or(KEYS[i]) },
             }
+        }
+        // a file from before the third ones: what was chosen for something else stays that
+        if c.keys[..2].contains(&c.keys[2]) {
+            c.keys[2] = Keys::NONE;
         }
         c
     }
 
     fn text(&self) -> String {
         let b = |v: bool| v as u8;
-        format!("depth={}\ntrim={}\nglass={}\nmark={}\npull={}\ntiles={}\ntheme={}\nfalling={}\nlang={}\n", b(self.depth), self.layout, GLASS_KEYS[self.glass], MARK_KEYS[self.mark], b(self.pull), b(self.tiles), self.theme().map_or("none", |t| t.key), FALL_KEYS[self.falling], LANG_KEYS[self.lang])
+        format!("depth={}\ntrim={}\nglass={}\ncolor={}\nmark={}\npull={}\ntiles={}\nisland={}\ntheme={}\nfalling={}\nlang={}\n{}={}\n{}={}\n{}={}\n", b(self.depth), self.layout, GLASS_KEYS[self.glass], hue::KEYS[self.color], MARK_KEYS[self.mark], b(self.pull), b(self.tiles), b(self.island), self.theme().map_or("none", |t| t.key), FALL_KEYS[self.falling], LANG_KEYS[self.lang], KEY_KEYS[0], self.keys[0].write(), KEY_KEYS[1], self.keys[1].write(), KEY_KEYS[2], self.keys[2].write())
     }
 
     /// From now on it starts like this.
@@ -198,10 +224,22 @@ mod tests {
 
     #[test]
     fn settings_come_back_as_they_were_written() {
-        let c = Config { depth: true, layout: 2, glass: MILK, mark: MERGED, pull: true, tiles: true, theme: 1, falling: 2, lang: 2 };
+        let c = Config { depth: true, layout: 1, glass: MILK, color: 4, mark: MERGED, pull: true, tiles: true, island: true, theme: 1, falling: 2, lang: 2, keys: [Keys::read("Ctrl+Alt+S").unwrap(), Keys::NONE, Keys::read("F9").unwrap()] };
         assert_eq!(Config::read(&c.text()), c);
         assert_eq!(Config::read(&Config::default().text()), Config::default());
         assert_eq!((Config::read(""), Config::default().glass, Config::default().mark), (Config::default(), 0, NATIVE), "as Windows has it");
+    }
+
+    #[test]
+    fn only_the_very_first_start_brings_the_island() {
+        assert!(Config::first() == Config { island: true, ..Config::default() } && Config::read(&Config::first().text()).island);
+        assert!(!Config::read("depth=1").island && !Config::read("island=0").island);
+    }
+
+    #[test]
+    fn who_had_chosen_what_is_put_away_gets_what_is_nearest() {
+        assert_eq!(["trim=0", "trim=1", "trim=2", "trim=9"].map(|t| Config::read(t).layout), [0, 1, 1, 1]);
+        assert_eq!(["glass=0", "glass=1", "glass=2", "glass=9"].map(|t| Config::read(t).glass), [0, MILK, MILK, MILK]);
     }
 
     #[test]
@@ -209,6 +247,8 @@ mod tests {
         assert_eq!(["mark=0", "mark=1", "mark=2", "mark=win11", "mark=lamps", "mark=tabs", "mark=what"].map(|t| Config::read(t).mark), [MERGED, NATIVE, MERGED, NATIVE, NATIVE, MERGED, MERGED]);
         let c = Config::read("genie=1\nothers=1\nbounce=0.75\ncap=1\nspeed=nan\nfalling=99\ntheme=nothing\nnonsense\n=\n");
         assert_eq!((c.falling, c.theme), (0, 0));
+        assert_eq!(Config::read("shot=S\npin=Ctrl+=").keys.map(Keys::text), ["F1", "Ctrl+=", "F8"], "one without Ctrl would stop all typing");
+        assert_eq!(["shot=F8", "card=none", "shot=F8\ncard=F1"].map(|t| Config::read(t).keys[2].text()), ["", "", "F1"], "the same cannot mean both");
         assert_eq!(["falling=0", "falling=1", "falling=2", "falling=3"].map(|t| Config::read(t).falling), [0, 0, 1, 2]);
     }
 }

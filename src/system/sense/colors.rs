@@ -1,6 +1,6 @@
 //! The colours of the bar, and the desktop behind it: one thread that looks at them when there is a reason to.
 use super::{Cue, Update, covered, idle, now, since, sleep, wake};
-use crate::{bar::here, desktop::Behind, frame::{self, Colors}, native};
+use crate::{bar::here, desktop::Behind, frame::{self, Colors}, native, shadow::{self, Shades}};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ pub fn sample(tx: Sender<Update>, scale: f32, turn: u64) {
     let mut fading = None::<Instant>; // when the colour last took a step
     let (mut papers, mut behind, mut due) = (0u64, None::<Behind>, vec![]); // the desktop, and when it is to be looked at
     let (mut noted, mut taken) = (0u64, 0u64); // the colours that have led to a look, and when that was
+    let mut shades = Shades::default();
     let mut missed = 0; // looks that showed nothing
     while here().turn.load(Relaxed) == turn {
         let began = now();
@@ -32,6 +33,16 @@ pub fn sample(tx: Sender<Update>, scale: f32, turn: u64) {
                 fading = Some(Instant::now());
                 (last, sent) = (Some(c.clone()), began);
                 if tx.send(Update::Colors(c, began)).is_err() {
+                    return;
+                }
+                wake();
+            }
+        }
+        if let Some(b) = behind.as_ref().filter(|_| !blocked && here().beside.iter().any(|a| a.load(Relaxed) > 0)) {
+            let s = shadow::read(b);
+            if !shadow::near(&s, &shades) && !covered() && native::at_rest() {
+                shades = s.clone();
+                if tx.send(Update::Shades(s)).is_err() {
                     return;
                 }
                 wake();
@@ -67,6 +78,7 @@ pub fn sample(tx: Sender<Update>, scale: f32, turn: u64) {
                     if behind.as_ref() != Some(&b) {
                         log!("another desktop, brightness {:.0}{}", b.bright(), if b.plain().is_some() { ", plain" } else { "" });
                         behind = Some(b.clone());
+                        here().desks.fetch_add(1, Relaxed);
                         if tx.send(Update::Behind(b)).is_err() {
                             return;
                         }

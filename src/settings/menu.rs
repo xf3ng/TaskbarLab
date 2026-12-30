@@ -1,6 +1,6 @@
 //! The program's own icon in the notification area and its menu.
 use super::words::T;
-use crate::{bar, icon, panel};
+use crate::{bar, icon, panel, snap::{self, Order}};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -56,11 +56,20 @@ fn menu(h: HWND) {
         let Ok(m) = CreatePopupMenu() else { return };
         let c = panel::config();
         let add = |flags, id, t: T| _ = AppendMenuW(m, flags, id, &HSTRING::from(t.say()));
+        let keyed = |id, t: T, keys: String| _ = AppendMenuW(m, MF_STRING, id, &HSTRING::from(if keys.is_empty() { t.say().into() } else { format!("{}\t{keys}", t.say()) }));
         let tick = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
         add(MF_STRING, 1, T("设置", "設定", "Settings"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         add(tick(c.depth), 2, T("立体图标", "立體圖示", "3D icons"));
         add(tick(c.layout > 0), 3, T("分段布局", "分段佈局", "Split layout"));
+        add(tick(c.island), 10, T("功能岛", "功能島", "Island"));
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        keyed(11, T("截图", "截圖", "Screenshot"), snap::keys(Order::Shot));
+        keyed(12, T("贴图", "貼圖", "Pin the copied picture"), snap::keys(Order::Paste));
+        let pins = snap::now();
+        if pins.pins > 0 {
+            add(MF_STRING, 13, if pins.hidden { T("显示贴图", "顯示貼圖", "Show pinned pictures") } else { T("收起贴图", "收起貼圖", "Hide pinned pictures") });
+        }
         if c.tiles {
             add(MF_STRING, 8, T("快捷方块", "快捷方塊", "Quick tiles"));
         }
@@ -79,8 +88,12 @@ fn menu(h: HWND) {
             1 => panel::open(),
             2 => panel::change(|c| c.depth = !c.depth),
             3 => panel::change(|c| c.layout = if c.layout > 0 { 0 } else { crate::taskbar::plan::SPLIT }),
+            10 => panel::change(|c| c.island = !c.island),
             5 => _ = ShellExecuteW(None, w!("open"), w!("ms-settings:taskbar"), None, None, SW_SHOWNORMAL),
             6 => bar::quit(),
+            11 => snap::ask(Order::Shot),
+            12 => snap::ask(Order::Paste),
+            13 => snap::ask(Order::Hide),
             8 => crate::tiles::toggle(),
             9 => _ = ShellExecuteW(None, w!("open"), w!("taskmgr.exe"), None, None, SW_SHOWNORMAL),
             7 => _ = ShellExecuteW(None, w!("open"), w!("notepad.exe"), &HSTRING::from(crate::log::path().as_os_str()), None, SW_SHOWNORMAL),

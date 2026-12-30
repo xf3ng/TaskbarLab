@@ -3,7 +3,7 @@
 //! pieces the bar has no band, and the capsules stay as they are. Text is dark on the light one and white on the dark one, always.
 use crate::taskbar::{layout::{APPS, INSET, ROUND, grip, pad, pieces}, plan};
 use crate::canvas::{Canvas, Look, PACE, color, ends, soft, step};
-use crate::{desktop::Behind, frame, light, state::State};
+use crate::{desktop::Behind, frame, hue::{self, Tint}, light, state::State};
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::RECT;
 use windows::core::*;
@@ -51,17 +51,23 @@ fn tone(c: [u8; 3], light: bool, capsule: bool) -> [f32; 3] {
 }
 
 /// The whole taskbar as a band, or as the inside of a capsule.
-pub fn clear(b: &Behind, light: bool, capsule: bool) -> Vec<u8> {
+/// `by`: how far a capsule stays away from the edges of the bar, for the colour, which is deeper at its foot.
+pub fn clear(b: &Behind, light: bool, capsule: bool, tint: &Tint, by: i32) -> Vec<u8> {
     let (w, h) = b.size();
+    let (wide, high) = (w >= h, (h - 2 * by).max(1) as f32);
     (0..w * h).flat_map(|i| {
-        let c = tone(b.pixel(i % w, i / w), light, capsule);
+        let down = if wide { ((i / w - by) as f32 / high).clamp(0., 1.) } else { 0. };
+        let c = tint.wash(tone(b.pixel(i % w, i / w), light, capsule), 0., down).map(|v| v * tint.dim());
         [c[0] as u8, c[1] as u8, c[2] as u8, 255]
     }).collect()
 }
 
 /// The edge of a capsule without its inside, to be drawn out to any length: a line around it, and light at the top, at the foot and
-/// at the sides, and a soft one that comes in from above. Premultiplied, `n` pixels square with `out` pixels around the capsule.
-fn edge(n: i32, out: i32, radius: f32, scale: f32, light: bool) -> Vec<u8> {
+/// at the sides, and a soft one that comes in from above. Where the glass has a colour it is deeper there, as far in as `deep`.
+/// Premultiplied, `n` pixels square with `out` pixels around the capsule.
+#[allow(clippy::too_many_arguments)]
+fn edge(n: i32, out: i32, radius: f32, scale: f32, light: bool, tint: &Tint, deep: f32) -> Vec<u8> {
+    let (own, strong) = tint.rim(light);
     let a = (n - 2 * out) as f32;
     let (line, top, low, side, glow, above) = if light { (0.3, 0.86, 0.56, 0.34, 0.2, 0.24) } else { (0.6, 0.38, 0.14, 0.14, 0.05, 0.09) };
     (0..n * n).flat_map(|i| {
@@ -75,9 +81,29 @@ fn edge(n: i32, out: i32, radius: f32, scale: f32, light: bool) -> Vec<u8> {
         let white = (at * (top * (-ny).max(0.) + low * ny.max(0.) + side * (1. - ny.abs())) + glow * (-far.max(0.) / 3.).exp()).min(1.);
         let down = (1. - (cy + a / 2.) / (13. * scale)).clamp(0., 1.);
         let white = (white + (1. - white) * above * down) * cover;
-        let v = (255. * white) as u8;
-        [v, v, v, (255. * (white + black)).ceil().min(255.) as u8]
+        // the colour lies below the light
+        let stain = strong * (-far.max(0.) / 7.).exp() * (1. - e.max(0.) / deep).clamp(0., 1.) * cover * (1. - white);
+        let v = own.map(|c| (255. * white + c * stain) as u8);
+        [v[0], v[1], v[2], (255. * (white + black + stain)).ceil().min(255.) as u8]
     }).collect()
+}
+
+/// The same as a brush for any length: it is drawn once and its middle is drawn out. What wears it reaches `out` beyond the capsule.
+/// `high`: how thick the capsule is, pixels.
+pub fn rim(cv: &Canvas, scale: f32, light: bool, tint: &Tint, high: i32) -> Result<CompositionBrush> {
+    let (out, round) = (out(scale), ROUND * scale);
+    // what is drawn out begins behind the colour of the edge, which reaches as far as there is room for
+    let deep = if tint.none() { 0 } else { ((17. * scale) as i32).min(high / 2 - 2) };
+    let keep = (round.ceil() as i32 + 2).max(deep);
+    let n = 2 * (keep + out) + 5;
+    let e = cv.surface(n as f32, n as f32)?;
+    cv.fill(&e, n, n, &edge(n, out, round, scale, light, tint, keep as f32))?;
+    let grid = cv.c.CreateNineGridBrush()?;
+    grid.SetInsets((keep + out) as f32)?;
+    let brush = cv.c.CreateSurfaceBrushWithSurface(&e)?;
+    brush.SetStretch(CompositionStretch::Fill)?;
+    grid.SetSource(&brush)?;
+    grid.cast()
 }
 
 /// A picture of the whole bar, of which only a part is seen.
@@ -118,7 +144,8 @@ pub struct Milk {
     caps: [Capsule; 3],
     rules: Vec<(SpriteVisual, RECT)>,
     sides: [f32; 3], // how much is seen of each of them
-    drawn: Option<(u32, bool, (i32, i32))>, // for which desktop, light and size
+    drawn: Option<(u32, bool, (i32, i32), Tint)>, // for which desktop, light, size and colour
+    spread: Option<(u32, Behind)>, // of which desktop, only while the colour changes
     parted: f32, // 0 = the long bar, 1 = pieces
     fresh: bool,
 }
@@ -136,18 +163,20 @@ impl Milk {
             Ok(Capsule { inside, edge, at: (0., 0.), seen: 0. })
         };
         let caps = [one()?, one()?, one()?];
-        Ok(Self { cv: cv.clone(), root, band, bands, caps, rules: vec![], sides: [1.; 3], drawn: None, parted: -1., fresh: true })
+        Ok(Self { cv: cv.clone(), root, band, bands, caps, rules: vec![], sides: [1.; 3], drawn: None, spread: None, parted: -1., fresh: true })
     }
 
     /// Draws it for another desktop, light or size.
     pub fn draw(&mut self, b: &Behind, taken: u32, look: &Look) -> Result<()> {
         let size = b.size();
-        let now = Some((taken, look.light, size));
+        let tint = hue::now();
+        let now = Some((taken, look.light, size, tint));
         if self.drawn == now {
             return Ok(());
         }
-        let m = spread(b, frame::dpi());
+        let m = self.spread.take().filter(|s| s.0 == taken && s.1.size() == size).map_or_else(|| spread(b, frame::dpi()), |s| s.1);
         let (w, h) = (size.0 as f32, size.1 as f32);
+        let by = (INSET * look.scale).round() as i32;
         let picture = |px: &[u8], to: &[Part; 3]| -> Result<()> {
             let s = self.cv.surface(w, h)?;
             self.cv.fill(&s, size.0, size.1, px)?;
@@ -157,23 +186,15 @@ impl Milk {
             }
             Ok(())
         };
-        picture(&clear(&m, look.light, false), &self.bands)?;
+        picture(&clear(&m, look.light, false, &tint, 0), &self.bands)?;
         let s = self.cv.surface(w, h)?;
-        self.cv.fill(&s, size.0, size.1, &clear(&m, look.light, true))?;
-        // the edge is drawn once and its middle is drawn out
-        let (out, round) = (out(look.scale), ROUND * look.scale);
-        let n = 2 * (round.ceil() as i32 + out) + 9;
-        let e = self.cv.surface(n as f32, n as f32)?;
-        self.cv.fill(&e, n, n, &edge(n, out, round, look.scale, look.light))?;
+        self.cv.fill(&s, size.0, size.1, &clear(&m, look.light, true, &tint, by))?;
+        let edge = rim(&self.cv, look.scale, look.light, &tint, size.0.min(size.1) - 2 * by)?;
+        self.spread = hue::moves().then_some((taken, m));
         for c in &self.caps {
             c.inside.v.SetSize(Vector2 { X: w, Y: h })?;
             c.inside.v.SetBrush(&self.cv.c.CreateSurfaceBrushWithSurface(&s)?)?;
-            let grid = self.cv.c.CreateNineGridBrush()?;
-            grid.SetInsets(round.ceil() + out as f32 + 2.)?;
-            let brush = self.cv.c.CreateSurfaceBrushWithSurface(&e)?;
-            brush.SetStretch(CompositionStretch::Fill)?;
-            grid.SetSource(&brush)?;
-            c.edge.SetBrush(&grid)?;
+            c.edge.SetBrush(&edge)?;
         }
         (self.drawn, self.fresh) = (now, true);
         self.rules.iter_mut().for_each(|r| r.1 = RECT::default());
@@ -257,7 +278,7 @@ impl Milk {
 }
 
 /// Room around a capsule for the line.
-fn out(scale: f32) -> i32 {
+pub fn out(scale: f32) -> i32 {
     scale.ceil() as i32 + 1
 }
 
@@ -320,7 +341,7 @@ mod tests {
     fn text_can_be_read_over_any_wallpaper() {
         let b = spread(&stripes(), 1.);
         for light in [true, false] {
-            let px = clear(&b, light, true);
+            let px = clear(&b, light, true, &Tint::default(), 0);
             let (lo, hi) = px.chunks_exact(4).fold((255, 0), |(a, z), p| (a.min(p[1]), z.max(p[1])));
             assert!(hi - lo < 14, "nothing of the stripes is left: {lo} to {hi}");
             assert!(if light { lo > 200 } else { hi < 95 }, "{light}: {lo} to {hi}");
@@ -342,11 +363,26 @@ mod tests {
     #[test]
     fn a_capsule_has_a_dark_line_outside_and_light_inside() {
         for light in [true, false] {
-            let px = edge(53, 3, 18., 1.5, light);
+            let px = edge(53, 3, 18., 1.5, light, &Tint::default(), 20.);
             let at = |x: usize, y: usize| [px[(y * 53 + x) * 4], px[(y * 53 + x) * 4 + 3]];
             assert!(at(26, 3)[0] > 40 && at(26, 26)[1] < 20, "light at the edge, nothing in the middle");
             assert!(at(26, 2)[0] == 0 && at(26, 2)[1] > 20 && at(0, 0)[1] == 0);
             assert!(px.chunks_exact(4).all(|p| p[..3].iter().all(|c| *c <= p[3])), "premultiplied");
+        }
+    }
+
+    #[test]
+    fn a_piece_made_by_itself_is_the_very_same_as_that_place_in_the_bar() {
+        let (pad, w, h) = (crate::desktop::PAD, 300, 48);
+        let b = Behind { w: w + 2 * pad, h: h + 2 * pad, px: (0..(w + 2 * pad) * (h + 2 * pad)).map(|i| [(i % 251) as u8, (i / 380 * 2 % 256) as u8, (i % 380 / 2) as u8]).collect() };
+        let (by, soft) = (4, spread(&b, 1.));
+        let r = RECT { left: 120, top: by, right: 200, bottom: h - by };
+        for (light, tint) in [(true, Tint::default()), (false, hue::now())] {
+            let (bar, one) = (clear(&soft, light, true, &tint, by), clear(&soft.part(r), light, true, &tint, 0));
+            for y in 0..h - 2 * by {
+                let at = ((y + by) * w + r.left) as usize * 4;
+                assert_eq!(bar[at..at + 320], one[y as usize * 320..][..320], "line {y}");
+            }
         }
     }
 

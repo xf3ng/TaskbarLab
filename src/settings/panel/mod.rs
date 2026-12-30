@@ -13,15 +13,16 @@ mod art;
 mod input;
 mod paint;
 mod place;
-mod rows;
+pub mod rows;
 mod scene;
 mod state;
 
-pub use state::{change, config, init, redraw, take};
+pub use place::{BACK, KEEP};
+pub use state::{change, config, init, looks, redraw, take};
 
 use super::{menu, words::T};
 use crate::{config as settings, light};
-use input::{key, press};
+use input::{key, mods, press, record, recording, stop};
 use paint::paint;
 use place::{AROUND, SIZE, hit};
 use state::S;
@@ -29,10 +30,12 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::{Direct2D::Common::D2D_RECT_F, Dwm::*, Gdi::*};
 use windows::Win32::System::{Com::{CLSCTX_INPROC_SERVER, CoCreateInstance}, LibraryLoader::GetModuleHandleW};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
-use windows::Win32::UI::{Input::KeyboardAndMouse::{GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_SHIFT}, Shell::{ITaskbarList, TaskbarList}};
+use windows::Win32::UI::{Input::KeyboardAndMouse::{GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_SHIFT, VK_SNAPSHOT}, Shell::{ITaskbarList, TaskbarList}};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
+/// The kind of its window, the only one of ours that has a button on the taskbar.
+pub const CLASS: &str = "taskbar_lab_settings";
 const LEFT: u32 = 0x02A3; // WM_MOUSELEAVE
 const LEAST: f32 = 0.7; // how small it can be made, as a share of how it opens on a large screen
 
@@ -119,6 +122,13 @@ fn rename() {
     if let Some(h) = S.with_borrow(|s| s.hwnd) {
         let _ = unsafe { SetWindowTextW(h, &title()) };
     }
+}
+
+/// The same with the page for what is no look: that is all the card of the island does not have.
+pub fn open_more() {
+    open();
+    S.with_borrow_mut(|s| (s.more, s.hot, s.focus) = (true, None, None));
+    redraw();
 }
 
 pub fn open() {
@@ -213,8 +223,9 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         WM_ERASEBKGND => return LRESULT(1),
         WM_LBUTTONDOWN => {
             S.with_borrow_mut(|s| s.focus = None);
-            if let Some(s) = hit(at()) {
-                press(s);
+            match hit(at()) {
+                Some(s) => press(s),
+                None => _ = stop(),
             }
         }
         WM_MOUSEMOVE => {
@@ -235,6 +246,11 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).ok());
             return LRESULT(1);
         },
+        // while keys are being chosen every one is meant for that. The one for a picture of the screen is only told when it goes up
+        WM_KEYDOWN | WM_SYSKEYDOWN if recording() => if l.0 >> 30 & 1 == 0 { record(w.0 as u16, mods()) },
+        WM_KEYUP | WM_SYSKEYUP if recording() => if w.0 as u16 == VK_SNAPSHOT.0 { record(VK_SNAPSHOT.0, mods()) } else { redraw() },
+        WM_SYSCHAR if w.0 != 32 => {} // Windows would only make a sound
+        WM_KILLFOCUS => _ = stop(),
         WM_KEYDOWN if w.0 as u16 == VK_ESCAPE.0 => _ = unsafe { DestroyWindow(h) },
         WM_KEYDOWN if key(w.0 as u16, unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0) => {}
         // another scaling: Windows tells how big it is to be on that screen
@@ -265,6 +281,7 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
         }
         WM_DESTROY => {
+            stop();
             S.with_borrow_mut(|s| (s.hwnd, s.art, s.hot, s.focus, s.error) = (None, None, None, None, String::new()));
         }
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
@@ -278,7 +295,7 @@ mod tests {
 
     #[test]
     fn dragged_at_any_edge_it_keeps_its_proportions_and_the_other_edge_stays() {
-        let (start, border) = (RECT { left: 100, top: 100, right: 100 + 400 + 16, bottom: 100 + 612 + 39 }, (16, 39));
+        let (start, border) = (RECT { left: 100, top: 100, right: 100 + 400 + 16, bottom: 100 + SIZE.1 as i32 + 39 }, (16, 39));
         for edge in [WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_BOTTOM, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT] {
             for by in [-400, -50, 0, 90, 300] {
                 let mut r = start;

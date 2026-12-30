@@ -103,6 +103,11 @@ impl Cover {
         Ok(())
     }
 
+    /// What is covered: where in the bar, and how much of the desktop is seen there.
+    pub fn parts(&self) -> [Option<(RECT, u8)>; 3] {
+        self.now.map(|n| n.map(|(r, _, seen)| (r, seen)))
+    }
+
     fn part(&mut self, k: usize, desk: HWND) -> Result<isize> {
         if self.parts[k].is_none() {
             self.parts[k] = Some(unsafe { DwmRegisterThumbnail(self.hwnd, desk) }?);

@@ -11,13 +11,14 @@ mod order;
 mod pointer;
 pub mod screens;
 
-use crate::{bar::{self, QUIT, again, here}, config::{self, Config}, follow::Follow, frame, icon, items::task_view::view::TaskView, layout::Stage, light, log, native, overlay::Overlay, panel, row, shape};
+use crate::{bar::{self, QUIT, again, here}, config::{self, Config}, follow::Follow, frame, hue, icon, items::task_view::view::TaskView, layout::Stage, light, log, native, overlay::Overlay, panel, row, shape};
 use crate::canvas::PACE;
 use crate::theme::{HANG, TAIL};
 use crate::sense::{self, Cue, Update, covered, idle, ring};
 use crate::state::State;
 use crate::taskbar::plan;
 use crate::tiles::Tiles;
+use crate::island::{self, Floor, Island};
 use pointer::Pointer;
 use screens::Screens;
 use std::sync::atomic::Ordering::Relaxed;
@@ -188,6 +189,8 @@ struct Session<'a> {
     checked: Instant,
     task_view: TaskView,
     tiles: Option<Tiles>,
+    island: Option<Island>,
+    told: Instant, // when the island had its last step
     lamps: Instant,
     fell: Instant,
 }
@@ -198,6 +201,7 @@ impl<'a> Session<'a> {
         light::look();
         let chosen = config::newer(&mut seen).unwrap_or_default();
         let set = chosen.shown();
+        hue::choose(&set);
         let tray = native::hwnd();
         let dpi = unsafe { tray.map_or(1.0, |h| GetDpiForWindow(h) as f32 / 96.0) };
         let scale = native::unit(first.bar, dpi);
@@ -230,7 +234,7 @@ impl<'a> Session<'a> {
         Ok(Self {
             mode, screens, tray, home: first.bar, scale, dpi, grip: (20.0 * scale) as i32, chosen, set, seen, light, news, shown: None, later: None, colors: None, tinted: false, over, follow: Follow::new(), stage, pointer: Pointer::new(),
             ready: false, rested: false, shaped: false, open: true, covering: false, full: false, away: false, sliding: false, resized: None, resets: 0,
-            began: now, tick: now, looked: now, checked: now, task_view: TaskView::new(), tiles: None, lamps: now, fell: now,
+            began: now, tick: now, looked: now, checked: now, task_view: TaskView::new(), tiles: None, island: None, told: now, lamps: now, fell: now,
         })
     }
 
@@ -357,6 +361,7 @@ impl<'a> Session<'a> {
         }
         self.over.accent(light::accent(self.light));
         light::look();
+        hue::choose(&self.set);
         let set = self.chosen.shown();
         if set != self.set {
             log!("effects in Windows: seen through {}, moving {}", !light::solid(), !light::still());
@@ -377,6 +382,7 @@ impl<'a> Session<'a> {
         }
         let Some(new) = config::newer(&mut self.seen) else { return Ok(()) };
         (self.set, self.chosen) = (new.shown(), new);
+        hue::choose(&self.set);
         let began = Instant::now();
         self.dress()?;
         log!("the new look took {} ms", began.elapsed().as_millis());
@@ -444,6 +450,7 @@ impl<'a> Session<'a> {
                 // the desktop between the pieces is in those that were taken before they stood still
                 Update::Colors(_, at) if self.ready && (!self.rested || at < here().still.load(Relaxed)) => {}
                 Update::Colors(c, _) => (self.colors, self.tinted) = (Some(c), true),
+                Update::Shades(s) => self.over.shades(s),
                 Update::Behind(b) => {
                     self.over.behind(b);
                     self.show()?; // text on it may need another colour
@@ -460,7 +467,7 @@ impl<'a> Session<'a> {
             log!("{:?} buttons, widgets and tray icons", f.count());
         }
         if old.map_or(0, |l| l.holes()) != f.holes() {
-            log!("Windows shows {} buttons without their icon", f.holes());
+            log!("Windows shows {} buttons without their icon: {}", f.holes(), shape::lately());
         }
         self.stage.aim(&f, !plan::now().parts || !self.ready);
         if !self.ready {
@@ -497,6 +504,7 @@ impl<'a> Session<'a> {
         self.covering = covered;
         sense::cover(covered || native::locked());
         let id = self.follow.look(self.shown.as_ref());
+        self.over.alone(self.follow.ours());
         self.over.fore(id.clone());
         if let (true, Some(id)) = (front, id) {
             self.over.front(Some(id));
@@ -599,12 +607,33 @@ impl<'a> Session<'a> {
         t.step(dt)
     }
 
+    /// The island, on the main screen, whichever edge the taskbar is at.
+    fn island(&mut self, dt: f32) -> Result<bool> {
+        let since = std::mem::replace(&mut self.told, Instant::now()).elapsed().as_secs_f32();
+        let want = self.set.island && self.mode != "clip" && self.ready && here().screen.is_none();
+        if want != self.island.is_some() {
+            crate::snap::island(want);
+            self.island = if want { Some(Island::new(self.over.canvas(), self.over.hwnd())?) } else { None };
+            self.over.beside(None);
+            if !self.chosen.island {
+                island::forget();
+            }
+        }
+        let Some(i) = &mut self.island else { return Ok(false) };
+        let made = Floor::of(self.set.glass, plan::now().parts, self.over.plain(i.place()));
+        i.follow(self.shown.as_ref(), !self.full && !self.away, self.scale, self.dpi, (self.light, made), self.set.theme());
+        let busy = i.step(self.over.hwnd(), self.over.look(), self.over.shared(), since, dt)?;
+        self.over.beside(i.covers());
+        Ok(busy)
+    }
+
     /// One step of everything that moves. True while something does.
     fn draw(&mut self, dt: f32) -> Result<bool> {
         let mut busy = self.ready && self.over.tick(self.pointer.free(), dt)?;
         busy |= !self.stage.resting() || !self.open || self.sliding || self.pointer.carrying;
         self.task_view.above(&self.over);
         busy |= self.tiles(dt)?;
+        busy |= self.island(dt)?;
         if here().screen.is_none() {
             busy |= panel::step(dt);
         }
@@ -614,7 +643,7 @@ impl<'a> Session<'a> {
     /// Nothing is to be done: a look at the pointer now and then, more often while it moves. Any message ends the wait early.
     fn rest(&self) {
         let since = self.pointer.since.elapsed();
-        let mut left = if self.tiles.as_ref().is_some_and(Tiles::is_open) || here().screen.is_none() && panel::runs() {
+        let mut left = if self.tiles.as_ref().is_some_and(Tiles::is_open) || self.island.as_ref().is_some_and(Island::is_open) || here().screen.is_none() && panel::runs() {
             33
         } else if self.task_view.climbs() || self.pointer.near && since < Duration::from_millis(400) || self.pointer.moving() {
             8

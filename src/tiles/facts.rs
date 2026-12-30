@@ -116,7 +116,7 @@ fn drive() -> String {
 }
 
 /// The address the way out would be taken from. Nothing is sent: that is only how Windows is asked for it.
-fn address() -> Option<String> {
+pub fn address() -> Option<String> {
     let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("192.0.2.1:9").ok()?;
     let a = s.local_addr().ok()?.ip();

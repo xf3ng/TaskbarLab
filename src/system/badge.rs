@@ -10,14 +10,29 @@ use windows::Win32::Foundation::RECT;
 /// The signs in the tray of the main screen, for the other screens, which have none.
 pub static SIGNS: std::sync::Mutex<Vec<(String, Image)>> = std::sync::Mutex::new(vec![]);
 
+impl Mark {
+    /// Reads how far it is, off the pixels of its line: what is done has a colour, the rest is grey.
+    fn with(self, line: &[[u8; 3]]) -> Self {
+        let bright = |c: &[u8; 3]| c.iter().max().unwrap() - c.iter().min().unwrap() > 40;
+        let all: Vec<usize> = (0..line.len()).filter(|k| bright(&line[*k])).collect();
+        let Some(color) = all.get(all.len() / 2).map(|k| line[*k]) else { return self };
+        // one that does not know how far it is has a piece that runs to and fro: that would never come to rest here
+        let runs = all[0] > line.len() / 8;
+        Self { color, done: if runs { 1. } else { all.len() as f32 / line.len() as f32 }, ..self }
+    }
+}
+
 impl Picture {
     pub(super) fn mark(&self, b: &Button, bar: RECT, scale: f32) -> Mark {
         let (x, y) = ((b.rect.left + b.rect.right) / 2 - bar.left, (b.rect.top + b.rect.bottom) / 2 - bar.top);
         let tile = self.tile(b, bar, scale);
         let off = (17.6 * scale) as i32;
+        let far = ((14. * scale) as i32).max(20);
         let look = |at: &dyn Fn(i32) -> [u8; 3]| {
             let on = |d: i32| { let p = at(d); (0..3).any(|c| (p[c] as i32 - tile[c] as i32).abs() > 45) };
-            Mark { width: (-20..=20).filter(|d| on(*d)).count() as f32, color: at(0) }
+            let line: Vec<_> = (-far..=far).filter(|d| on(*d)).map(at).collect();
+            let m = Mark { width: line.len() as f32, color: at(0), done: 0. };
+            if m.progress(app()) { m.with(&line) } else { m }
         };
         if self.w > self.h {
             return look(&|d| self.at(x + d, y + off));

@@ -25,13 +25,31 @@ pub struct Theme {
     pub name: T,
     pub over: Cover,  // along the upper edge of every piece
     pub under: Cover, // in its glass, below everything
+    pub kept: f32, // how much of that is left on glass with a colour of its own: a tone would make it another one
     pub hat: Option<Hat>, // on the Start button
     pub hangs: Option<fn(usize) -> Image>, // behind the widgets, as wide as it is high: `HANG`
     pub crackers: Option<Crackers>, // on the icons of the apps that run and are not in front
     pub heap: Option<fn(&Image, f32) -> (Image, usize)>, // on the icons that are not in use: with its thickness, and how much wider than the icon it is at every side
     pub pill: Option<[[f32; 3]; 2]>, // the colour of its mark, on something dark and on something light
+    pub suit: Option<[Suit; 2]>, // the card of the island, on something dark and on something light. None = all in the colour of the mark
+    pub frame: [f32; 3], // the line around its pieces, which goes on around the tab of the app in front
+    pub turns: bool, // that line is at the free edge of the long bar, also where that is the lower one
     pub glass: Glass, // the magnifying glass of the search
     pub cards: Cards, // the windows of Task View
+}
+
+/// The colours of a card. One alone is too much where it covers a whole button, so a theme may share them out.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Suit {
+    pub button: [f32; 3], // the one that counts most
+    pub data: [f32; 3], // curves, rings and what goes on
+    pub sign: [f32; 3], // in front of a row, and that something has worked
+}
+
+impl Suit {
+    pub fn plain(c: [f32; 3]) -> Self {
+        Self { button: c, data: c, sign: c }
+    }
 }
 
 pub struct Hat {
@@ -56,6 +74,7 @@ pub struct Piece {
     pub light: bool,
     pub small: bool, // there is no room for more than an edge
     pub turn: f32, // so that the two ends are not the same
+    pub below: bool, // the long bar is at the upper edge of the screen: its free edge is the lower one
 }
 
 /// From here on nothing may lie on a piece but near its ends.
@@ -71,11 +90,16 @@ pub static THEMES: [Theme; 2] = [Theme {
     name: T("圣诞", "聖誕", "Christmas"),
     over: Cover { end: |b, p| snow(b, p, true), middle: |b, p| snow(b, p, false), wide: 48., from: 26. },
     under: Cover { end: |b, p| frost(b, p, true), middle: |b, p| frost(b, p, false), wide: 30., from: 30. },
+    kept: 1.,
     hat: Some(Hat { draw: santa_hat, size: 27., at: (-7.6, -16.) }),
     hangs: None,
     crackers: None,
     heap: Some(heap),
-    pill: None,
+    pill: Some([[250., 214., 138.], [184., 40., 44.]]),
+    // fir and berries
+    suit: Some([Suit { button: [38., 132., 80.], data: [242., 100., 98.], sign: [122., 198., 142.] }, Suit { button: [30., 112., 68.], data: [184., 40., 44.], sign: [30., 112., 68.] }]),
+    frame: [236., 243., 250.],
+    turns: true,
     glass: gear::CANDY,
     cards: gear::TREES,
 }, Theme {
@@ -83,11 +107,15 @@ pub static THEMES: [Theme; 2] = [Theme {
     name: T("羊年春节", "羊年春節", "Goat Year"),
     over: Cover { end: |b, p| rim(b, p, true), middle: |b, p| rim(b, p, false), wide: 34., from: 34. },
     under: Cover { end: |b, p| warm(b, p, true), middle: |b, p| warm(b, p, false), wide: 30., from: 30. },
+    kept: 0.5,
     hat: None,
     hangs: Some(lantern),
     crackers: Some(fire::RED),
     heap: None,
     pill: Some([[240., 202., 116.], [200., 142., 46.]]),
+    suit: None,
+    frame: [240., 202., 116.],
+    turns: true,
     glass: gear::GOLD,
     cards: gear::PACKETS,
 }];
@@ -117,6 +145,18 @@ fn snow(b: &mut Board, p: &Piece, end: bool) {
     };
     let all = b.everywhere();
     let k = b.k;
+    if p.below {
+        // it cannot hang from there: it lies on the lower edge as on a sill, and stays below the marks of the apps
+        return b.lay(((all.0.0, p.high - 12.), (all.1.0, p.high)), |x, y| {
+            let t = deep(x).max(0.);
+            let top = p.high - (t * 1.15).min(if end { 7. } else { 3.2 });
+            let cover = ((y - top) * k + 0.5).clamp(0., 1.) * (t * 2.).min(1.);
+            let dark = if y < top { 0.3 * (-(top - y) / 0.9).exp() * (t / 2.).min(1.) } else { 0. };
+            let white = shade(&SNOW, (y - top) / (p.high - top).max(0.5) * 0.85);
+            let a = cover + dark * (1. - cover);
+            (std::array::from_fn(|i| (white[i] * cover + [40., 70., 110.][i] * dark * (1. - cover)) / a.max(0.001)), a)
+        });
+    }
     b.lay((all.0, (all.1.0, 24.)), |x, y| {
         let t = deep(x).max(0.);
         let edge = if end && x < p.round { p.round - (p.round.powi(2) - (p.round - x.max(0.)).powi(2)).max(0.).sqrt() } else { 0. };
@@ -228,7 +268,8 @@ const GOLD: [(f32, [f32; 3]); 4] = [(0., [255., 240., 194.]), (0.35, [233., 185.
 fn rim(b: &mut Board, p: &Piece, end: bool) {
     let (k, all) = (b.k, b.everywhere());
     b.lay(all, |x, y| {
-        // the long bar has only the upper one
+        let y = if p.below { p.high - y } else { y };
+        // the long bar has only the free one
         let e = if p.round == 0. { y } else if end { inside(p, x, y) } else { y.min(p.high - y) };
         let t = (y / p.high).clamp(0., 1.);
         let a = if t < 0.45 { 1. - t / 0.45 * 0.5 } else { 0.5 + (t - 0.45) / 0.55 * 0.25 };
@@ -236,7 +277,7 @@ fn rim(b: &mut Board, p: &Piece, end: bool) {
     });
     if end && !p.small {
         for part in ["M1 9.5C-1.5 5.5 1.6 1.8 5.4 2.6C6.4 -.8 11.6 -1 12.8 2.4C16 1.2 19 3.6 18.2 6.4C21.6 5.6 24 7 26 9.5", "M12.8 2.4C14 5 11.8 7.2 9.6 6.6C7.8 6 8.2 3.8 9.8 4.2M5.4 2.6C3 3.4 2.8 6.4 5 6.8"] {
-            b.line(&Path::new(part).map(|(x, y)| (3. + x * 0.9, y * 0.9 - 1.2)), 1.4, |x, y| (shade(&GOLD, (x - 3. + y) / 32.), 1.));
+            b.line(&Path::new(part).map(|(x, y)| (3. + x * 0.9, if p.below { p.high - 1.2 - y * 0.9 } else { y * 0.9 - 1.2 })), 1.4, |x, y| (shade(&GOLD, (x - 3. + y) / 32.), 1.));
         }
     }
 }
@@ -353,7 +394,7 @@ mod tests {
     #[test]
     fn snow_lies_on_the_edge_and_leaves_the_text_free() {
         for (round, k) in [(12., 1.), (12., 1.5), (0., 1.5)] {
-            let p = Piece { high: 40., round, light: true, small: false, turn: 1. };
+            let p = Piece { high: 40., round, light: true, small: false, turn: 1., below: false };
             let t = &THEMES[0].over;
             for (draw, w) in [(t.end, t.wide), (t.middle, 200.)] {
                 let mut b = Board::new((w * k) as i32, (46. * k) as i32, k, (0., ABOVE));
@@ -365,6 +406,39 @@ mod tests {
                 let free = share(&px, n, (24. * k) as usize, n, ((FREE + 0.3 + ABOVE) * k).ceil() as usize);
                 assert!(free < 0.02, "{round} {k}: the colours of the bar cannot be read, {free}");
                 assert!(px.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])), "premultiplied");
+            }
+        }
+    }
+
+    #[test]
+    fn at_the_top_of_the_screen_the_line_of_a_theme_is_at_the_lower_edge() {
+        for t in &THEMES {
+            for draw in [t.over.end, t.over.middle] {
+                let sum = |below: bool| {
+                    let mut b = Board::new(120, 57 * 2, 2., (0., ABOVE));
+                    draw(&mut b, &Piece { high: 48., round: 0., light: true, small: false, turn: 1., below });
+                    let px = b.bytes(false);
+                    let half = px.len() / 2;
+                    let of = |p: &[u8]| p.chunks_exact(4).map(|p| p[3] as u32).sum::<u32>();
+                    (of(&px[..half]), of(&px[half..]))
+                };
+                let (up, down) = (sum(false), sum(true));
+                assert!(t.turns && up.0 > 1000 && down.1 > 1000 && up.1 < up.0 / 20 && down.0 < down.1 / 20, "{} {up:?} {down:?}", t.key);
+            }
+        }
+    }
+
+    /// The window of the island ends there.
+    #[test]
+    fn nothing_on_the_edge_stands_higher_than_there_is_room_above_a_piece() {
+        for (t, high, k) in THEMES.iter().flat_map(|t| [(t, 40., 1.), (t, 40., 1.5), (t, 252., 1.25)]) {
+            for (draw, w, small) in [(t.over.end, t.over.wide, false), (t.over.end, 20., true), (t.over.middle, 208., false)] {
+                let mut b = Board::new((w * k) as i32, ((high + ABOVE + 3.) * k) as i32, k, (0., ABOVE));
+                draw(&mut b, &Piece { high, round: 12., light: false, small, turn: 2.6, below: false });
+                let (px, n) = (b.bytes(false), b.w as usize * 4);
+                let rows = ((ABOVE - dress::LIFT) * k) as usize;
+                assert!(px[..rows * n].chunks(4).all(|p| p[3] < 40), "{} {high} {k} {w}", t.key);
+                assert!(px.chunks(4).any(|p| p[3] > 150), "{} {high} {k} {w}", t.key);
             }
         }
     }

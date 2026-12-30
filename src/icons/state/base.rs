@@ -1,6 +1,6 @@
 //! What is around an icon, and what that says about its app. Nothing below it = it does not run. In the way of Windows the mark is taken
 //! from its own taskbar as it is, a short grey one or a longer one in its accent colour, with a highlight. Merged, the app in front is on
-//! a piece of its window (see `tab`) with a pill in the accent colour, and the others that run have a grey dot, as short as that of Windows. How many windows an app
+//! a tab that hangs from the window (see `tab`) with a pill in the accent colour, and the others that run have a grey dot, as short as that of Windows. How many windows an app
 //! has is only told when the pointer is on it (see `peek`). A message and the progress of a copy
 //! have a colour in any case.
 //!
@@ -8,14 +8,14 @@
 use super::super::icon::motion::Beat;
 use crate::canvas::{Canvas, Look, color};
 use crate::config::MERGED;
-use crate::{bar::here, frame, state::{Mark, TONES, Tone}};
+use crate::{bar::here, frame, hue::ink, state::{Mark, TONES, Tone}};
 use std::sync::atomic::Ordering::Relaxed;
 use windows::UI::{Color, Composition::*};
 use windows::core::*;
 use windows_numerics::{Vector2, Vector3};
 
 const PILL: f32 = 12.; // how long it is for the app in front
-const DOT: f32 = 6.; // and for others, until that of Windows has been seen
+const DOT: f32 = 6.; // and for others, as that of Windows. It is not measured: a download that does not know its size has a piece of any length there
 const NONE: Tone = [255., 255., 255., 0.];
 
 /// On its way from what it was to what it is.
@@ -33,6 +33,9 @@ pub struct Base {
     pub open: bool, // what this button of Windows opens is there
     mark: (SpriteVisual, CompositionRoundedRectangleGeometry),
     ink: CompositionColorBrush,
+    fill: (SpriteVisual, CompositionRoundedRectangleGeometry, CompositionColorBrush), // on it: what is done of a download or a copy
+    done: (f32, f32, [f32; 3]), // how much that is, how much of it is seen, and its colour
+    done_goal: Option<(f32, [f32; 3])>,
     pill: (f32, Tone), // its length and colour
     pill_goal: (f32, Tone),
     quiet: bool, // the pill of an app that only runs
@@ -44,6 +47,7 @@ pub struct Base {
 pub struct Signs<'a> {
     pub told: Option<Option<&'a str>>, // which one Windows has said is in front, or that none is
     pub fore: Option<&'a str>, // which one is, as far as it is known
+    pub sure: bool, // its mark says so too: then no other one is, however long its mark
     pub pills: [Mark; 2],      // the mark of an app that runs and of the one in front, as last seen
     pub glow: f32,             // how strong the system lights up the button of the window in front
     pub accent: [f32; 3],
@@ -65,8 +69,11 @@ impl Base {
         let ink = c.CreateColorBrushWithColor(color(0, 0, 0, 0))?;
         let mark = cv.sprite(&root, &ink.cast()?, 0., 0.)?;
         let mark = (mark.clone(), cv.cut(&mark)?);
+        let paint = c.CreateColorBrushWithColor(color(0, 0, 0, 0))?;
+        let fill = cv.sprite(&root, &paint.cast()?, 0., 0.)?;
+        let fill = (fill.clone(), cv.cut(&fill)?, paint);
         let pill = (0., [128., 128., 128., 0.]);
-        Ok(Self { root, size: Vector2::default(), plate, corner, stops: stops.try_into().unwrap(), tones: [NONE; TONES], state: [NONE; TONES], seen: Mark::default(), tint: None, windows: 0, open: false, mark, ink, pill, pill_goal: pill, quiet: false, foot: 0., active: false })
+        Ok(Self { root, size: Vector2::default(), plate, corner, stops: stops.try_into().unwrap(), tones: [NONE; TONES], state: [NONE; TONES], seen: Mark::default(), tint: None, windows: 0, open: false, mark, ink, fill, done: (0., 0., [0.; 3]), done_goal: None, pill, pill_goal: pill, quiet: false, foot: 0., active: false })
     }
 
     pub fn remove(&self, plates: &ContainerVisual) -> Result<()> {
@@ -89,11 +96,9 @@ impl Base {
     /// Sets the goals: what it is to say from now on.
     pub fn light(&mut self, key: &str, s: &Signs, look: &Look) {
         let u = frame::app();
-        // the mark of a message or of the progress of a copy is long too, wherever the window is
-        let other = self.tint.is_some() || self.seen.width > 24. * u;
-        let long = if other { s.fore == Some(key) } else { self.seen.width > 9. * u };
+        let long = leads(&self.seen, self.tint.is_some(), key, s, u);
         self.active = s.told.map_or(long, |id| id == Some(key));
-        let mark = if self.active == long || self.seen.width > 24. * u { self.seen } else {
+        let mark = if self.active == long || self.seen.progress(u) { self.seen } else {
             let m = s.pills[self.active as usize];
             let other = Mark { width: if self.active { 16. } else { 6. } * u, ..self.seen };
             if m.width > 0. { m } else { other }
@@ -103,30 +108,34 @@ impl Base {
         // on the tab of the app in front there is no room for another colour, and it is seen anyway
         self.state = self.tint.filter(|_| !(merged && self.active)).unwrap_or([[255., 255., 255., if lit { s.glow * look.skin().calm() } else { 0. }]; TONES]);
         // a message and the progress of a copy keep the length and the colour the system gives them
-        let own = merged && self.tint.is_none() && self.seen.width <= 24. * u;
-        let ([red, green, blue], strong) = if !own {
+        let own = merged && self.tint.is_none() && !self.seen.progress(u);
+        let line = self.seen.progress(u);
+        self.done_goal = line.then(|| (self.seen.done, [2, 1, 0].map(|c| self.seen.color[c] as f32)));
+        let ([red, green, blue], strong) = if line {
+            // what is still to be done
+            quiet(if merged && self.active { look.skin().bright() } else { look.lit })
+        } else if !own {
             ([mark.color[2] as f32, mark.color[1] as f32, mark.color[0] as f32], 1.)
         } else if self.active {
-            (lamp(s.accent, look.paper), 1.)
+            (ink(s.accent, if look.paper { [246.; 3] } else { [30.; 3] }), 1.)
         } else {
             quiet(look.lit)
         };
         // a theme has a colour of its own for the app in front, but not for a message or the progress of a copy
-        let gold = look.config.theme().and_then(|t| t.pill).filter(|_| self.active && self.tint.is_none() && self.seen.width <= 24. * u);
-        let on = if merged { look.paper } else { look.lit };
+        let gold = look.config.theme().and_then(|t| t.pill).filter(|_| self.active && self.tint.is_none() && !self.seen.progress(u));
+        let on = if merged { look.skin().bright() } else { look.lit };
         let [red, green, blue] = gold.map_or([red, green, blue], |g| g[on as usize]);
-        self.quiet = own && !self.active;
+        self.quiet = (own || line) && !self.active;
         let runs = mark.width > 2.;
-        // one that only runs has a dot as short as that of Windows
-        let dot = if (3. * u..9. * u).contains(&s.pills[0].width) { s.pills[0].width } else { DOT * u };
-        self.pill_goal = (if !runs { 0. } else if !own { mark.width } else if self.active { PILL * u } else { dot }, [red, green, blue, if runs { strong } else { 0. }]);
+        self.pill_goal = (if !runs { 0. } else if !own { mark.width } else if self.active { PILL * u } else { DOT * u }, [red, green, blue, if runs { strong } else { 0. }]);
     }
 
     /// One step. `at` = the middle of its button, `over` = the pointer is there, `dip` = how far the icon is pushed into it.
-    /// `leaf`: with the pointer a tab comes below it instead of a light.
+    /// `leaf`: with the pointer a tab comes below it instead of a light. `waits`: the tab still goes back from
+    /// another one, and the mark comes with it.
     /// True when something changed.
     #[allow(clippy::too_many_arguments)]
-    pub fn step(&mut self, b: &Beat, look: &Look, at: (f32, f32), there: bool, over: bool, dip: f32, hover: f32, leaf: bool, moved: bool) -> Result<bool> {
+    pub fn step(&mut self, b: &Beat, look: &Look, at: (f32, f32), there: bool, over: bool, dip: f32, hover: f32, leaf: bool, waits: bool, moved: bool) -> Result<bool> {
         let fade = 1. - (-34. * b.dt).exp();
         let light = 1. - (if over { -45. } else { -26. } * b.swift()).exp(); // there at once
         let mut changed = moved;
@@ -152,13 +161,27 @@ impl Base {
             }
         }
         // on that tab it has to be told from the tab
-        let goal = if leaf && over && self.quiet && self.pill_goal.0 > 0. { let ([r, g, b], a) = quiet(look.paper); (self.pill_goal.0, [r, g, b, a]) } else { self.pill_goal };
+        let goal = if leaf && over && self.quiet && self.pill_goal.0 > 0. { let ([r, g, b], a) = quiet(look.skin().bright()); (self.pill_goal.0, [r, g, b, a]) } else { self.pill_goal };
         let [red, green, blue, _] = goal.1;
-        let to = if there { goal } else { (0., [red, green, blue, 0.]) };
+        let to = if there && !(waits && self.active) { goal } else { (0., [red, green, blue, 0.]) };
         if self.pill != to {
             let d = to.0 - self.pill.0;
             self.pill = (if d.abs() < 0.3 { to.0 } else { self.pill.0 + d * b.near() }, blend(self.pill.1, to.1, fade));
             self.ink.SetColor(paint(self.pill.1))?;
+            changed = true;
+        }
+        let was = self.done;
+        if let Some((share, c)) = self.done_goal.filter(|_| there) {
+            // it is there at once as far as it is, and grows from then on
+            let d = share - was.0;
+            let at = if was.1 == 0. || d.abs() < 0.004 { share } else { was.0 + d * b.near() };
+            self.done = (at, 1f32.min(was.1 + 6. * b.dt), c);
+        } else {
+            self.done.1 = (was.1 - 6. * b.dt).max(0.);
+        }
+        if self.done != was {
+            let [r, g, b] = self.done.2;
+            self.fill.2.SetColor(paint([r, g, b, self.done.1]))?;
             changed = true;
         }
         if changed {
@@ -182,8 +205,25 @@ impl Base {
         v.SetSize(Vector2 { X: w, Y: h })?;
         v.SetOffset(Vector3 { X: x - w / 2., Y: y - h / 2., Z: 0. })?;
         shape.SetSize(Vector2 { X: w, Y: h })?;
-        shape.SetCornerRadius(Vector2 { X: w.min(h) / 2., Y: w.min(h) / 2. })
+        shape.SetCornerRadius(Vector2 { X: w.min(h) / 2., Y: w.min(h) / 2. })?;
+        // below what is done the rest is only a thin line
+        let slim = 1. - 0.6 * self.done.1;
+        v.SetCenterPoint(Vector3 { X: w / 2., Y: h / 2., Z: 0. })?;
+        v.SetScale(if wide { Vector3 { X: 1., Y: slim, Z: 1. } } else { Vector3 { X: slim, Y: 1., Z: 1. } })?;
+        let (v, shape, _) = &self.fill;
+        let long = if self.done.1 > 0. { self.pill.0 * self.done.0 } else { 0. };
+        let s = if wide { Vector2 { X: long, Y: h } } else { Vector2 { X: w, Y: long } };
+        v.SetSize(s)?;
+        v.SetOffset(Vector3 { X: x - w / 2., Y: y - h / 2., Z: 0. })?;
+        shape.SetSize(s)?;
+        shape.SetCornerRadius(Vector2 { X: s.X.min(s.Y) / 2., Y: s.X.min(s.Y) / 2. })
     }
+}
+
+/// Whether an app is in front, as its mark tells it. That of a message or of the progress of a copy is long too, wherever the window is, and so is
+/// the piece that runs to and fro while a program does not know how much there is to be fetched.
+fn leads(seen: &Mark, tinted: bool, key: &str, s: &Signs, u: f32) -> bool {
+    if tinted || s.sure || seen.progress(u) { s.fore == Some(key) } else { seen.width > 9. * u }
 }
 
 /// The colour of a pill that is not to draw the eye, on something light or dark, and how strong it is.
@@ -206,15 +246,20 @@ fn blend(a: Tone, b: Tone, k: f32) -> Tone {
     std::array::from_fn(|i| { let d = b[i] - a[i]; if d.abs() < if i == 3 { 0.004 } else { 1. } { b[i] } else { a[i] + d * k } })
 }
 
-/// A colour as a light that can be told from the bar: brighter than a dark one, deeper than a light one.
-fn lamp(c: [f32; 3], light: bool) -> [f32; 3] {
-    let b = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
-    if light {
-        let k = (140. / b.max(1.)).min(1.);
-        // a dark yellow is a dirty green: it goes to amber
-        if c[0] >= c[1] && c[1] > c[0] * 0.5 && c[1] > c[2] { [c[0] * k.powf(0.3), c[1] * k.powf(1.3), c[2] * k.powf(1.6)] } else { c.map(|v| v * k) }
-    } else {
-        let k = ((175. - b) / (255. - b).max(1.)).clamp(0., 1.);
-        c.map(|v| v + (255. - v) * k)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_app_is_in_front_whatever_the_marks_say() {
+        let mark = |width: f32| Mark { width, ..Default::default() };
+        let signs = |fore: Option<&'static str>, sure| Signs { told: None, fore, sure, pills: Default::default(), glow: 0., accent: [0.; 3] };
+        let s = signs(Some("a"), true);
+        assert!(leads(&mark(16.), false, "a", &s, 1.) && leads(&mark(24.), false, "a", &s, 1.), "also while it fetches something itself");
+        assert!([6., 13., 16., 24.].iter().all(|w| !leads(&mark(*w), false, "b", &s, 1.)));
+        // it is not known, or the picture says something else: the picture counts, but for a download
+        for s in [signs(None, false), signs(Some("a"), false)] {
+            assert!(leads(&mark(16.), false, "b", &s, 1.) && !leads(&mark(24.), false, "b", &s, 1.) && !leads(&mark(6.), false, "a", &s, 1.));
+        }
     }
 }

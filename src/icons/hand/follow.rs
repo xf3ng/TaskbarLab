@@ -3,7 +3,7 @@ use crate::{state::State, native};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 pub struct Follow {
     known: HashMap<isize, String>, // the buttons of windows that have been in front
@@ -21,11 +21,20 @@ impl Follow {
         self.known.get(&h).cloned().or_else(|| now.and_then(|s| native::button_of(HWND(h as _), s.buttons())))
     }
 
+    /// Whether a window of ours is in front that has no button: a card, a pinned picture. The settings are of the same program, and theirs
+    /// would be lit instead.
+    pub fn ours(&self) -> bool {
+        let h = unsafe { GetForegroundWindow() };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        pid == std::process::id() && native::front_class() != crate::panel::CLASS
+    }
+
     /// The button of the window in front.
     pub fn look(&mut self, now: Option<&State>) -> Option<String> {
         let h = unsafe { GetForegroundWindow() }.0 as isize;
         // Task View, Start and the taskbar itself belong to the program that shows folders, but are no folder
-        if native::of_the_shell() {
+        if native::of_the_shell() || self.ours() {
             return None;
         }
         if self.front.0 != h {

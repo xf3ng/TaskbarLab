@@ -146,6 +146,11 @@ impl Art {
         self.fill(rect(x - r, y - r, x + r, y + r), r, b, much);
     }
 
+    /// A brush in a colour that is not one of the window, each 0 to 1.
+    pub fn own(&self, [r, g, b]: [f32; 3]) -> Option<Ink> {
+        unsafe { self.to.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1. }, None) }.ok()
+    }
+
     pub fn write(&self, s: &str, f: &IDWriteTextFormat, middle: bool, r: D2D_RECT_F, b: &Ink) {
         unsafe {
             let _ = f.SetTextAlignment(if middle { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING });

@@ -1,9 +1,10 @@
 //! The little picture of the taskbar, in numbers: how it looks for the settings, and how it gets from one look to the next.
-use crate::{config::{Config, MERGED}, items::spring::Spring, taskbar::plan::{PLANS, Sides}};
+use super::rows::{EXTRA, LINES};
+use crate::{config::{Config, MERGED}, hue, items::spring::Spring, taskbar::plan::{PLANS, Sides}};
 
-const NUMBERS: usize = 11;
+const NUMBERS: usize = 15;
 /// What slides besides: the piece of each line that shows its choice, the switches, and the language.
-pub const WAYS: usize = 8;
+pub const WAYS: usize = LINES.len() + EXTRA.len() + 2;
 
 /// What the taskbar looks like. Everything is a share from 0 to 1, so that every look can turn into every other.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -15,6 +16,7 @@ pub struct Look {
     pub merged: f32,
     pub theme: [f32; 2],
     pub fall: [f32; 2],
+    pub tint: [f32; 4], // of the glass: red, green, blue, and how much
 }
 
 impl Look {
@@ -28,18 +30,19 @@ impl Look {
             merged: on(c.mark == MERGED),
             theme: std::array::from_fn(|k| on(c.theme == k + 1)),
             fall: std::array::from_fn(|k| on(c.falling == k + 1)),
+            tint: hue::swatch(c.color).filter(|_| c.glass != 0).map_or([1., 1., 1., 0.], |[r, g, b]| [r / 255., g / 255., b / 255., 1.]),
         }
     }
 
     fn numbers(&self) -> [f32; NUMBERS] {
-        let ([a, b, c], [d, e], [f, g]) = (self.glass, self.theme, self.fall);
-        [self.parted, self.sides, a, b, c, self.depth, self.merged, d, e, f, g]
+        let ([a, b, c], [d, e], [f, g], [h, i, j, k]) = (self.glass, self.theme, self.fall, self.tint);
+        [self.parted, self.sides, a, b, c, self.depth, self.merged, d, e, f, g, h, i, j, k]
     }
 
     fn from(n: &[f32; NUMBERS]) -> Self {
         let one = |k: usize| n[k].clamp(0., 1.);
         // the shape may swing a little past its goal
-        Self { parted: n[0].clamp(0., 1.1), sides: one(1), glass: [one(2), one(3), one(4)], depth: one(5), merged: one(6), theme: [one(7), one(8)], fall: [one(9), one(10)] }
+        Self { parted: n[0].clamp(0., 1.1), sides: one(1), glass: [one(2), one(3), one(4)], depth: one(5), merged: one(6), theme: [one(7), one(8)], fall: [one(9), one(10)], tint: std::array::from_fn(|k| one(11 + k)) }
     }
 
     /// The three pieces of the bar, from left to right, on a picture that is this wide.

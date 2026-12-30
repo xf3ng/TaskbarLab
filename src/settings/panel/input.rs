@@ -1,10 +1,66 @@
 //! What a click and the keyboard do.
 use super::{place::spots, rename, rows::ROWS, state::{S, Spot, change, config, keep, redraw}};
-use crate::{bar, config::{self as settings, Config}, settings::words};
+use crate::{bar, config::{self as settings, Config}, settings::{keys::{self, Keys}, words}, snap};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+/// Alt, Ctrl and so on, as they are held now.
+pub fn mods() -> u8 {
+    [(VK_MENU, keys::ALT), (VK_CONTROL, keys::CTRL), (VK_SHIFT, keys::SHIFT), (VK_LWIN, keys::WIN), (VK_RWIN, keys::WIN)].iter().filter(|k| unsafe { GetKeyState(k.0.0 as i32) } < 0).fold(0, |a, k| a | k.1)
+}
+
+pub fn recording() -> bool {
+    S.with_borrow(|s| s.record.is_some())
+}
+
+/// No others are chosen any more, and those that are work again. What was being chosen.
+pub fn stop() -> Option<usize> {
+    let was = S.with_borrow_mut(|s| s.record.take()).map(|r| r.0);
+    if was.is_some() {
+        snap::rekey(config().keys);
+        redraw();
+    }
+    was
+}
+
+/// A key while others are being chosen.
+pub fn record(code: u16, mods: u8) {
+    let Some((k, _)) = S.with_borrow(|s| s.record) else { return };
+    let new = match VIRTUAL_KEY(code) {
+        VK_ESCAPE if mods == 0 => {
+            stop();
+            return;
+        }
+        VK_BACK | VK_DELETE if mods == 0 => Some(Keys::NONE),
+        VK_MENU | VK_CONTROL | VK_SHIFT | VK_LWIN | VK_RWIN => return redraw(),
+        _ => Keys::of(mods, code),
+    };
+    let Some(new) = new else {
+        S.with_borrow_mut(|s| s.record = Some((k, true)));
+        return redraw();
+    };
+    change(|c| {
+        // the same cannot mean both: they change places
+        if new != Keys::NONE && let Some(other) = (0..c.keys.len()).find(|o| *o != k && c.keys[*o] == new) {
+            c.keys[other] = c.keys[k];
+        }
+        c.keys[k] = new;
+    });
+    // kept at once, as the language is
+    S.with_borrow_mut(|s| {
+        s.kept.keys = s.config.as_ref().map_or(s.kept.keys, |c| c.keys);
+        #[cfg(not(test))]
+        s.kept.save();
+    });
+    stop();
+}
+
 pub fn press(s: Spot) {
+    let was = stop();
     match s {
+        Spot::Keys(k) => if was != Some(k) {
+            S.with_borrow_mut(|s| s.record = Some((k, false)));
+            snap::rest();
+        },
         Spot::Choice(row, k) => change(|c| (ROWS[row].set)(c, k)),
         Spot::Switch(row) => change(|c| (ROWS[row].set)(c, 1 - (ROWS[row].get)(c))),
         Spot::More => S.with_borrow_mut(|s| s.more = !s.more),
@@ -29,11 +85,11 @@ pub fn press(s: Spot) {
             });
             rename();
         }
-        // the language is no look
-        Spot::Native => change(|c| *c = Config { lang: c.lang, ..Config::default() }),
+        // the language is no look, and the keys are none
+        Spot::Native => change(|c| *c = Config { lang: c.lang, keys: c.keys, ..Config::default() }),
         Spot::Back => {
             let kept = S.with_borrow(|s| s.kept.clone());
-            change(|c| *c = Config { lang: c.lang, ..kept });
+            change(|c| *c = Config { lang: c.lang, keys: c.keys, ..kept });
         }
         Spot::Keep => keep(),
         Spot::Quit => bar::quit(),
@@ -127,6 +183,37 @@ mod tests {
     }
 
     #[test]
+    fn other_keys_can_be_chosen_and_are_kept_at_once() {
+        change(|c| *c = Config::default());
+        S.with_borrow_mut(|s| (s.kept, s.more) = (Config::default(), true));
+        let now = || config().keys.map(Keys::text);
+        assert_eq!(now(), ["F1", "F3", "F8"]);
+        click(Spot::Keys(0));
+        record(VK_S.0, 0);
+        assert!(S.with_borrow(|s| s.record == Some((0, true))), "a letter alone is refused, and it goes on");
+        record(VK_CONTROL.0, keys::CTRL);
+        record(VK_S.0, keys::CTRL | keys::ALT);
+        assert!(now() == ["Ctrl+Alt+S", "F3", "F8"] && !recording() && S.with_borrow(|s| s.kept.keys == config().keys));
+        click(Spot::Keys(1));
+        record(VK_S.0, keys::CTRL | keys::ALT);
+        assert_eq!(now(), ["F3", "Ctrl+Alt+S", "F8"], "they change places");
+        click(Spot::Keys(0));
+        record(VK_ESCAPE.0, 0);
+        assert!(!recording() && now()[0] == "F3");
+        click(Spot::Keys(0));
+        click(Spot::Keys(0));
+        assert!(!recording(), "a second click takes it back");
+        click(Spot::Keys(0));
+        record(VK_BACK.0, 0);
+        assert_eq!(now(), ["", "Ctrl+Alt+S", "F8"]);
+        click(Spot::Keys(2));
+        record(VK_F2.0, 0);
+        assert_eq!(now()[2], "F2");
+        press(Spot::Native);
+        assert_eq!(now()[1], "Ctrl+Alt+S");
+    }
+
+    #[test]
     fn the_language_of_windows_is_followed() {
         let own = words::of_system();
         press(Spot::Lang((own + 1) % 3));
@@ -147,10 +234,10 @@ mod tests {
         S.with_borrow_mut(|s| (s.more, s.focus) = (false, Some(Spot::Choice(GLASSES, 0))));
         let press = |k: VIRTUAL_KEY, n| (0..n).for_each(|_| _ = key(k.0, false));
         press(VK_RIGHT, 4);
-        assert_eq!(config().glass, 2, "it stays in its row");
+        assert_eq!(config().glass, 1, "it stays in its row");
         press(VK_UP, 1);
         assert_eq!(S.with_borrow(|s| s.focus), Some(Spot::Choice(LAYOUT, 1)), "what is chosen there");
-        press(VK_DOWN, 4);
+        press(VK_DOWN, 5);
         press(VK_RIGHT, 1);
         assert_eq!((S.with_borrow(|s| s.focus), config().theme), (Some(Spot::Choice(THEME, 1)), 1));
         assert!(!key(VK_A.0, false), "what means nothing is left to Windows");

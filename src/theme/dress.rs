@@ -5,7 +5,8 @@ use super::board::Board;
 use super::bits::Bits;
 use super::{ABOVE, Cover, GILT, HANG, Piece, Theme, fire::SPARK};
 use crate::canvas::{Canvas, Look, PACE, soft, step};
-use crate::light;
+use crate::{bar::here, hue, light, native};
+use std::sync::atomic::Ordering::Relaxed;
 use crate::taskbar::layout::{INSET, ROUND};
 use windows::Foundation::TimeSpan;
 use windows::UI::Composition::*;
@@ -69,6 +70,70 @@ impl Layer {
     }
 }
 
+/// How far what lies on the edge of a piece reaches above it, at most: as far as a piece stays away from the edge of the bar.
+pub const LIFT: f32 = INSET;
+
+/// The same on a piece of its own that is not one of the bar: the island and its card.
+pub struct Trim {
+    over: ContainerVisual,
+    under: ContainerVisual,
+    layers: Option<[Layer; 2]>,
+    made: Option<(&'static str, (i32, i32), f32, bool)>, // the theme, the size, the scale and the light
+    at: Option<(RECT, f32)>,
+    above: f32,
+    kept: f32, // see `Theme`
+    calm: f32, // what that makes of it on the glass as it is
+    glass: bool, // there is some: without it there is nothing to have a tone
+}
+
+impl Trim {
+    /// `over` lies on top of the piece and is not cut to its shape, `under` lies on its glass.
+    pub fn new(over: ContainerVisual, under: ContainerVisual) -> Self {
+        Self { over, under, layers: None, made: None, at: None, above: 0., kept: 1., calm: 1., glass: true }
+    }
+
+    /// Takes over a theme, for a piece of at most this size, pixels.
+    pub fn wear(&mut self, cv: &Canvas, theme: Option<&Theme>, (w, h): (i32, i32), k: f32, light: bool) -> Result<()> {
+        let made = theme.map(|t| (t.key, (w, h), k, light));
+        if self.made == made {
+            return Ok(());
+        }
+        (self.layers, self.made, self.at, self.above) = (None, made, None, (ABOVE * k).round());
+        self.over.Children()?.RemoveAll()?;
+        self.under.Children()?.RemoveAll()?;
+        if let Some(t) = theme {
+            self.kept = t.kept;
+            let p = Piece { high: h as f32 / k, round: ROUND, light, small: false, turn: 1., below: false };
+            self.layers = Some([Layer::new(cv, &self.over, &t.over, p, w, k)?, Layer::new(cv, &self.under, &t.under, p, w, k)?]);
+        }
+        Ok(())
+    }
+
+    pub fn on_glass(&mut self, yes: bool) {
+        self.glass = yes;
+    }
+
+    /// How many pixels above the piece are needed.
+    pub fn lift(&self) -> i32 {
+        self.made.map_or(0, |m| (LIFT * m.2).round() as i32)
+    }
+
+    /// Where the piece is now, and how much of what lies on it is seen.
+    pub fn put(&mut self, r: RECT, seen: f32) -> Result<()> {
+        let calm = if self.glass { hue::now().yields(self.kept) } else { 0. };
+        if calm != self.calm {
+            self.calm = calm;
+            self.under.SetOpacity(calm)?;
+        }
+        if let Some(l) = self.layers.as_ref().filter(|_| self.at != Some((r, seen))) {
+            l[0].put(&[(r, seen)], self.above)?;
+            l[1].put(&[(r, 1.)], self.above)?;
+            self.at = Some((r, seen));
+        }
+        Ok(())
+    }
+}
+
 /// What goes on around it.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Air {
@@ -113,6 +178,8 @@ pub struct Dress {
     at: Vec<(RECT, f32)>, // the pieces, and how much of each is seen
     seen: f32,
     goal: f32,
+    kept: f32, // see `Theme`
+    calm: f32, // what that makes of it on the glass as it is
 }
 
 impl Dress {
@@ -123,7 +190,7 @@ impl Dress {
         let mut layers = vec![];
         if w > h {
             let (inset, bend) = if round { ((INSET * k).round() as i32, ROUND) } else { (0, 0.) };
-            let p = Piece { high: (h - 2 * inset) as f32 / k, round: bend, light, small: false, turn: 1. };
+            let p = Piece { high: (h - 2 * inset) as f32 / k, round: bend, light, small: false, turn: 1., below: t.turns && !round && native::edge() == (false, true) };
             layers.push(Layer::new(cv, &over, &t.over, p, w, k)?);
             if glass {
                 layers.push(Layer::new(cv, &under, &t.under, p, w, k)?);
@@ -145,7 +212,7 @@ impl Dress {
         }).transpose()?;
         over.SetOpacity(0.)?;
         under.SetOpacity(0.)?;
-        Ok(Self { over, under, layers, hanging, above: (ABOVE * k).round(), k, made, air: None, at: vec![], seen: 0., goal: 1. })
+        Ok(Self { over, under, layers, hanging, above: (ABOVE * k).round(), k, made, air: None, at: vec![], seen: 0., goal: 1., kept: t.kept, calm: 1. })
     }
 
     /// Where the thing that hangs is fixed, None = there is no room for it.
@@ -177,11 +244,19 @@ impl Dress {
             self.at = rects;
             busy = true;
         }
-        if self.seen != self.goal {
-            self.seen = step(self.seen, self.goal, 3.5 * dt);
+        // what belongs to the long bar waits until the pieces have met: it would lie over the gaps between them
+        let early = !self.made.2 && self.seen == 0. && self.goal > 0. && here().inset.load(Relaxed) > 0;
+        busy |= early;
+        if self.seen != self.goal && !early {
+            // what goes must not be seen following pieces that become one
+            self.seen = step(self.seen, self.goal, if self.goal == 0. { 9. } else { 5. } * dt);
             self.over.SetOpacity(soft(self.seen))?;
-            self.under.SetOpacity(soft(self.seen))?;
             busy = true;
+        }
+        let calm = hue::now().yields(self.kept);
+        if busy || calm != self.calm {
+            self.calm = calm;
+            self.under.SetOpacity(soft(self.seen) * calm)?;
         }
         if let Some(h) = &mut self.hanging {
             // where there is no room it goes, and comes back at the new place

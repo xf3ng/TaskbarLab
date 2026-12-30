@@ -71,7 +71,7 @@ impl Watch {
         let check = if now() - row > self.checked && native::at_rest() { CHECK.saturating_sub(row).max(200) } else { u64::MAX };
         if still && since(&CUES) > 500 && now() - here().long.load(Relaxed) > 4000 {
             // an icon in the tray may change without a word, and there is the clock
-            let most = if idle() > 60_000 { 15_000 } else if !here().glass.load(Relaxed) { 5000 } else if here().screen.is_none() { 1000 } else { minute().min(5000) };
+            let most = if idle() > 60_000 { 15_000 } else if !here().glass.load(Relaxed) { 5000 } else if here().screen.is_none() { minute().min(3000) } else { minute().min(5000) };
             return sleep(&CUES, now() - 400, most.min(check));
         }
         // Explorer has to draw and to answer for every look. While something is dragged it needs its time for that
@@ -81,7 +81,7 @@ impl Watch {
             std::thread::sleep(Duration::from_millis(15));
         }
         // just after a word of a change it is not left alone for long: the icons would stand still meanwhile
-        let (ms, rest) = if row < 900 { (25, took) } else { (80, 2 * took) };
+        let (ms, rest) = if row < 900 { (40, took) } else { (120, 2 * took) };
         std::thread::sleep(Duration::from_millis(ms.max(rest)));
     }
 

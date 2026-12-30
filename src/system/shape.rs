@@ -4,6 +4,7 @@ use crate::bar::{self, here};
 use crate::native::{bar_rect, hwnd, others, rest, screen};
 use std::sync::atomic::Ordering::Relaxed;
 use windows::Win32::Foundation::*;
+use std::sync::atomic::AtomicU64;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
@@ -42,8 +43,21 @@ fn shape(parts: &[RECT], radius: i32) -> HRGN {
     all
 }
 
+/// When the taskbar was last cut and when it was last made visible or invisible, and how often its picture was taken: for the log, in case
+/// Explorer loses something.
+pub static CUT: AtomicU64 = AtomicU64::new(0);
+pub static SEEN: AtomicU64 = AtomicU64::new(0);
+pub static TAKEN: AtomicU64 = AtomicU64::new(0);
+
+/// What was done to it lately.
+pub fn lately() -> String {
+    let ago = |a: &AtomicU64| match a.load(Relaxed) { 0 => "never".into(), t => format!("{} ms ago", crate::sense::now().saturating_sub(t)) };
+    format!("cut {}, shown or hidden {}, {} pictures so far", ago(&CUT), ago(&SEEN), TAKEN.load(Relaxed))
+}
+
 /// Cuts the taskbar down to `parts`. The system owns the region afterwards.
 pub fn clip(parts: &[RECT], radius: i32) -> bool {
+    CUT.store(crate::sense::now(), Relaxed);
     hwnd().is_some_and(|b| unsafe { SetWindowRgn(b, Some(shape(parts, radius)), true) != 0 })
 }
 
@@ -78,6 +92,7 @@ pub fn clipped_to() -> u64 {
 /// Makes a taskbar invisible, or lets it be seen again. It keeps its place, its clicks and its picture (`frame`); only the screen
 /// does not show it.
 fn see_through(b: HWND, on: bool) -> bool {
+    SEEN.store(crate::sense::now(), Relaxed);
     unsafe {
         let style = GetWindowLongW(b, GWL_EXSTYLE);
         let layer = WS_EX_LAYERED.0 as i32;
@@ -89,6 +104,8 @@ fn see_through(b: HWND, on: bool) -> bool {
             if style & layer != 0 {
                 let _ = SetLayeredWindowAttributes(b, COLORREF(0), 255, LWA_ALPHA);
                 SetWindowLongW(b, GWL_EXSTYLE, style & !layer);
+                // a window that was a layer has to be drawn once more, with all that is in it. Nobody waits for that
+                let _ = RedrawWindow(Some(b), None, None, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
             }
             true
         }

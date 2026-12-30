@@ -1,14 +1,92 @@
 //! Original app icons as premultiplied BGRA pixels, and the two pictures the 2.5D effect needs.
+//!
+//! They are read out of the files of the programs. Asking Windows for them goes through the icons Explorer remembers, which got lost on
+//! computers with this program: only for what has no such file, as apps from the Store, it is still asked.
+mod links;
+
 use crate::image::Image;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::Shell::*;
+use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::{Shell::*, WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW}};
 use windows::core::*;
 
+/// What Windows shows for it. Its cache of icons can be damaged: then it gives a blank sheet for a program that has an icon, until the cache
+/// is made anew. That one is taken out of the program file.
 fn shell(path: &str) -> Result<Image> {
+    let i = asked(path)?;
+    if blank(&i) && let Some(own) = target(path).and_then(|p| own(&p)).filter(|o| !blank(o)) {
+        log!("Windows has only a blank sheet for a program, its icon is taken from its file");
+        return Ok(own);
+    }
+    Ok(i)
+}
+
+/// The program file behind an entry of the Start menu, or that itself.
+fn target(path: &str) -> Option<String> {
+    let exe = |p: &str| p.to_ascii_lowercase().ends_with(".exe");
+    if !path.starts_with("shell:") {
+        return exe(path).then(|| path.into());
+    }
+    unsafe {
+        let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let p = i.GetString(&PKEY_Link_TargetParsingPath).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s.filter(|s| exe(s))
+    }
+}
+
+/// The first icon in a file, past all that Windows remembers of it.
+fn own(path: &str) -> Option<Image> {
+    at(path, 0)
+}
+
+fn at(path: &str, index: i32) -> Option<Image> {
+    const N: usize = 256;
+    let mut name = [0u16; 260];
+    let w: Vec<u16> = path.encode_utf16().collect();
+    name.get_mut(..w.len()).filter(|_| w.len() < 260)?.copy_from_slice(&w);
+    unsafe {
+        let mut icon = [HICON::default()];
+        PrivateExtractIconsW(&name, index, N as i32, N as i32, Some(&mut icon), None, 0);
+        if icon[0].is_invalid() {
+            return None;
+        }
+        let mut parts = ICONINFO::default();
+        let got = GetIconInfo(icon[0], &mut parts);
+        let _ = DestroyIcon(icon[0]);
+        got.ok()?;
+        let mut bi = BITMAPINFO::default();
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: N as i32, biHeight: -(N as i32), biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut px = vec![0u8; N * N * 4];
+        let dc = GetDC(None);
+        let rows = GetDIBits(dc, parts.hbmColor, 0, N as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        let _ = (DeleteObject(parts.hbmColor.into()), DeleteObject(parts.hbmMask.into()));
+        // very old ones say with a mask what can be seen through: they stay as Windows shows them
+        if rows == 0 || px.chunks_exact(4).all(|p| p[3] == 0) {
+            return None;
+        }
+        px.chunks_exact_mut(4).for_each(|p| { let a = p[3] as u32; p[..3].iter_mut().for_each(|c| *c = (*c as u32 * a / 255) as u8) });
+        Some(square(&px, N, N))
+    }
+}
+
+/// Whether it is the sheet Windows has for what it does not know. A small one can lie in the middle of a frame.
+fn blank(i: &Image) -> bool {
+    static SHEET: LazyLock<Option<Image>> = LazyLock::new(|| at(&format!(r"{}\System32\imageres.dll", std::env::var("WINDIR").ok()?), 2));
+    let Some(sheet) = SHEET.as_ref() else { return false };
+    let n = i.size / 2;
+    let row = |y: usize| { let k = ((y + n / 2) * i.size + n / 2) * 4; &i.px[k..k + n * 4] };
+    alike(i, sheet) || alike(&square(&(0..n).flat_map(row).copied().collect::<Vec<_>>(), n, n), sheet)
+}
+
+fn asked(path: &str) -> Result<Image> {
     unsafe {
         let f: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
         let bmp = f.GetImage(SIZE { cx: 256, cy: 256 }, SIIGBF_ICONONLY)?;
@@ -117,7 +195,7 @@ fn profile(app: &str) -> Option<Image> {
     let (dir, file) = if browser.starts_with("MSEdge") { (r"Microsoft\Edge", "Edge Profile.ico") } else { (r"Google\Chrome", "Google Profile.ico") };
     let name = name.strip_prefix("Profile").map_or(name.to_string(), |n| format!("Profile {n}"));
     let path = format!(r"{}\{dir}\User Data\{name}\{file}", std::env::var("LOCALAPPDATA").ok()?);
-    if std::path::Path::new(&path).is_file() { shell(&path).ok() } else { None }
+    if std::path::Path::new(&path).is_file() { own(&path).or_else(|| shell(&path).ok()) } else { None }
 }
 
 /// The icon of a taskbar button by its automation id, `n` pixels wide, and how much of its real size it has (see `even`).
@@ -150,8 +228,9 @@ pub fn known(id: &str) -> bool {
 /// The icon of an app that has none in the Start menu, out of its program file: that is there in every size, while the taskbar only
 /// shows a small one. A program can show another icon than its own, so it has to look like the one on the taskbar, `small`.
 pub fn from_file(id: &str, path: &str, small: &Image, n: usize) -> Option<(Image, f32)> {
-    let full = shell(path).ok()?;
-    if !alike(&full, &square(&small.px, small.size, small.size)) {
+    let full = own(path).or_else(|| shell(path).ok())?;
+    let small = square(&small.px, small.size, small.size);
+    if !alike(&full, &small) && !cut(&full, &small) {
         return None;
     }
     MISSING.lock().unwrap().remove(id);
@@ -171,6 +250,44 @@ fn alike(a: &Image, b: &Image) -> bool {
     a.px.iter().zip(&b.px).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>() / (a.px.len() as u32) < 34
 }
 
+/// Whether the second one is the first in a single tone, with holes where that is light or where it is dark. A program gives Windows such a one
+/// for a dark taskbar, white all over: on a light one it is hardly seen, and on glass it looks as if there was something over it.
+fn cut(full: &Image, small: &Image) -> bool {
+    const N: usize = 16;
+    if full.size < N || small.size < N {
+        return false;
+    }
+    // of one tone, and grey
+    let solid = || small.px.chunks_exact(4).filter(|p| p[3] > 230);
+    let (lo, hi) = solid().flat_map(|p| p[..3].iter()).fold((255, 0), |(a, b), v| (a.min(*v), b.max(*v)));
+    if solid().count() == 0 || hi - lo > 40 {
+        return false;
+    }
+    let (a, b) = (resize(full, N), resize(small, N));
+    let pairs: Vec<(f32, f32)> = a.px.chunks_exact(4).zip(b.px.chunks_exact(4)).filter(|(a, _)| a[3] > 230)
+        .map(|(a, b)| (0.11 * a[0] as f32 + 0.59 * a[1] as f32 + 0.3 * a[2] as f32, b[3] as f32)).collect();
+    if pairs.len() < N * N / 3 {
+        return false;
+    }
+    let n = pairs.len() as f32;
+    let (x, y) = pairs.iter().fold((0., 0.), |s, p| (s.0 + p.0 / n, s.1 + p.1 / n));
+    let (xy, xx, yy) = pairs.iter().fold((0., 0., 0.), |s, p| (s.0 + (p.0 - x) * (p.1 - y), s.1 + (p.0 - x).powi(2), s.2 + (p.1 - y).powi(2)));
+    xy.abs() > 0.75 * (xx * yy).sqrt() && xx > n * 400. && yy > n * 400.
+}
+
+/// The icon of an app out of a file: the one its entry in the Start menu names, or that of its program.
+fn read(app: &str) -> Option<Image> {
+    if app.contains(":\\") {
+        return own(app);
+    }
+    // an app from the Store has pictures instead, and Windows chooses among them
+    if app.contains('!') {
+        return None;
+    }
+    let (file, index) = links::icon(app, || target(&format!("shell:AppsFolder\\{app}")))?;
+    at(&file, index)
+}
+
 fn find(id: &str, n: usize) -> Option<(Image, f32)> {
     let full = system(id).or_else(|| {
         let app = id.strip_prefix("Appid: ")?;
@@ -180,6 +297,7 @@ fn find(id: &str, n: usize) -> Option<(Image, f32)> {
             return Some(square(&logo(256).px, 256, 256));
         }
         profile(app)
+            .or_else(|| [app, base].iter().find_map(|a| read(a)))
             .or_else(|| [app, base].iter().find_map(|a| shell(&format!("shell:AppsFolder\\{a}")).ok()))
             .or_else(|| shell(app).ok().filter(|_| app.contains(":\\"))) // a program that is not in the Start menu
     })?;
@@ -272,6 +390,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_blank_sheet_is_known_and_a_program_has_its_own_icon() {
+        let dir = std::env::var("WINDIR").unwrap();
+        let sheet = at(&format!(r"{dir}\System32\imageres.dll"), 2).unwrap();
+        // a small one in a frame, as Windows gives it
+        let (small, mut px) = (resize(&sheet, 64), vec![0u8; 256 * 256 * 4]);
+        for y in 0..256usize {
+            for x in 0..256usize {
+                let k = (y * 256 + x) * 4;
+                if (96..160).contains(&x) && (96..160).contains(&y) {
+                    let s = ((y - 96) * 64 + x - 96) * 4;
+                    px[k..k + 4].copy_from_slice(&small.px[s..s + 4]);
+                } else if x < 3 || y < 3 || x > 252 || y > 252 {
+                    px[k..k + 4].copy_from_slice(&[255; 4]);
+                }
+            }
+        }
+        assert!(blank(&sheet) && blank(&square(&px, 256, 256)));
+        let exe = format!(r"{dir}\explorer.exe");
+        let own = own(&exe).unwrap();
+        assert!(!blank(&own) && own.px.chunks_exact(4).all(|p| p[..3].iter().all(|c| *c <= p[3])));
+        assert!(target(&exe).is_some() && target(r"C:\a\b.txt").is_none() && at(r"C:\none.exe", 0).is_none());
+        // with colours, or in one tone: none of those is a sheet
+        assert!(!blank(&logo(256)) && !blank(&Image { size: 256, px: vec![255; 256 * 256 * 4] }));
+    }
+
+    /// For the computer on which that has happened: BARALLAX_ICON is the id of an app.
+    #[test]
+    #[ignore]
+    fn an_app_whose_icon_is_lost_has_it() {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        // as the program itself: Windows keeps other icons for those that know nothing of the scale, and they can be good
+        let _ = unsafe { windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let path = format!("shell:AppsFolder\\{}", std::env::var("BARALLAX_ICON").unwrap());
+        println!("Windows gives a blank sheet: {}, we show one: {}", blank(&asked(&path).unwrap()), blank(&shell(&path).unwrap()));
+        assert!(!blank(&shell(&path).unwrap()));
+    }
+
+    /// For looking at them: BARALLAX_ICONS holds ids of apps with a line between them, BARALLAX_FACES the folder for the pictures.
+    #[test]
+    #[ignore]
+    fn the_icons_out_of_the_files_are_those_of_windows() {
+        let _ = unsafe { windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let dir = std::env::var("BARALLAX_FACES").unwrap();
+        for (k, id) in std::env::var("BARALLAX_ICONS").unwrap().lines().enumerate() {
+            let app = id.trim().trim_start_matches("Appid: ");
+            let t = Instant::now();
+            let new = profile(app).or_else(|| read(app)).or_else(|| read(app.split(".UserData").next().unwrap()));
+            let ms = t.elapsed().as_millis();
+            let old = if app.contains(":\\") { asked(app) } else { asked(&format!("shell:AppsFolder\\{app}")) }.ok();
+            println!("{k} {app}: {}, {ms} ms", match (&new, &old) { (None, _) => "asked".into(), (_, None) => "only from its file".into(), (Some(n), Some(o)) => format!("alike {}", alike(n, o)) });
+            for (what, i) in [("new", &new), ("old", &old)] {
+                let Some(i) = i.as_ref().map(|i| even(i, 96).0) else { continue };
+                let mut out = vec![b'B', b'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0];
+                out.extend(96i32.to_le_bytes());
+                out.extend((-96i32).to_le_bytes());
+                out.extend([1, 0, 32, 0]);
+                out.resize(54, 0);
+                out.extend(i.px.chunks_exact(4).flat_map(|p| { let r = 255 - p[3] as u32; [0, 1, 2, 3].map(|c| if c == 3 { 255 } else { (p[c] as u32 + 200 * r / 255) as u8 }) }));
+                std::fs::write(format!("{dir}/icon-{k:02}-{what}.bmp"), out).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn the_same_icon_is_known_in_another_size() {
         let disc = |n: usize, c: [u8; 4]| Image { size: n, px: (0..n * n).flat_map(|i| {
             let (x, y) = ((i % n) as f32 + 0.5 - n as f32 / 2., (i / n) as f32 + 0.5 - n as f32 / 2.);
@@ -279,6 +462,21 @@ mod tests {
         }).collect() };
         let blue = [90, 20, 10, 255];
         assert!(alike(&disc(256, blue), &disc(36, blue)) && !alike(&disc(256, blue), &disc(36, [20, 40, 240, 255])));
+    }
+
+    #[test]
+    fn an_icon_in_one_tone_is_known_by_its_holes() {
+        // dark with a light disc and a dark bar on that, and the same in white with a hole for the disc
+        let of = |n: usize, dark: [u8; 4], disc: [u8; 4]| Image { size: n, px: (0..n * n).flat_map(|i| {
+            let (x, y) = ((i % n) as f32 / n as f32 - 0.5, (i / n) as f32 / n as f32 - 0.5);
+            if x.hypot(y) < 0.4 && !(y.abs() < 0.07 && x.abs() < 0.3) { disc } else { dark }
+        }).collect() };
+        let full = of(256, [82, 10, 5, 255], [255; 4]);
+        assert!(cut(&full, &of(42, [255; 4], [0; 4])));
+        assert!(!alike(&full, &of(42, [255; 4], [0; 4])));
+        // another sign in one tone, and one with colours
+        let bar = Image { size: 42, px: (0..42 * 42).flat_map(|i| if i % 42 < 14 { [255; 4] } else { [0; 4] }).collect() };
+        assert!(!cut(&full, &bar) && !cut(&full, &of(42, [20, 200, 90, 255], [0; 4])));
     }
 
     #[test]

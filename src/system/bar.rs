@@ -44,6 +44,7 @@ pub struct Bar {
     pub dpi: AtomicU32,
     pub light: AtomicBool,
     pub mirror: AtomicBool, // the running marks of a bar at the side are at the right of the icons
+    pub under: AtomicBool,  // and that is along the lower edge of the long one
     pub decor: AtomicBool,  // a theme hangs over the places colours are usually read at
 
     // what there is to look at
@@ -56,7 +57,9 @@ pub struct Bar {
     pub narrow: AtomicBool,   // the width of the buttons has changed
     pub glass: AtomicBool,    // the desktop behind the taskbar is wanted, and what the widgets and the tray show
     pub bare: AtomicBool,     // for that alone: the material is that of Windows, only the frames beside the apps are to go
+    pub beside: [AtomicI32; 2], // where along the bar the desktop is seen beside what covers a frame, pixels, 0 = nowhere
     pub papers: AtomicU64,    // when it may have changed, ms
+    pub desks: AtomicU64,     // how often it was found to be another one
     pub front: AtomicBool,    // another window has come to the front
     pub dragged: AtomicBool,  // a window is being moved: it may be behind the taskbar
     pub minimized: Mutex<Vec<(isize, bool)>>, // the window, and whether it comes back

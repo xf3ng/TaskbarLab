@@ -3,14 +3,15 @@
 //!   facts  what they say and do
 //!   face   how they are laid out and drawn
 //!
-//! There are two windows, the only ones of ours beside the settings that take a click: one over the dots, which is not seen, and the panel.
+//! There are two windows that take a click, as those of the island and the settings do: one over the dots, which is not seen, and the panel.
 //! Mouse, finger and keyboard do the same with it. As long as it is closed nothing is looked up.
 mod face;
 mod facts;
+pub use facts::address;
 
 use crate::canvas::{Canvas, PACE, Sheet, color, soft, step};
 use crate::items::spring::Spring;
-use crate::{bar::here, desktop::Behind, layout, light, native, sense, taskbar::material::milk};
+use crate::{bar::here, desktop::Behind, hue::{self, Tint}, layout, light, native, sense, taskbar::material::milk};
 use face::Face;
 use facts::{ALL, Facts};
 use std::cell::RefCell;
@@ -124,7 +125,8 @@ impl Knob {
             unsafe {
                 if let Some(r) = to {
                     let (w, h, round) = (r.right - r.left, r.bottom - r.top, (12. * scale) as i32);
-                    let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+                    let (next, flags) = native::hwnd().map_or((HWND_TOPMOST, SET_WINDOW_POS_FLAGS(0)), |b| crate::canvas::just_above(self.hwnd, b));
+                    let _ = SetWindowPos(self.hwnd, Some(next), r.left, r.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER | flags);
                     SetWindowRgn(self.hwnd, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, round, round)), true);
                 } else {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -164,7 +166,7 @@ enum News {
 }
 
 /// For which place, light and wallpaper a piece of glass is.
-type Ground = (RECT, bool, u64);
+type Ground = (RECT, bool, u64, Tint);
 
 pub struct Tiles {
     cv: Canvas,
@@ -198,7 +200,7 @@ pub struct Tiles {
 
 impl Tiles {
     pub fn new(cv: &Canvas) -> Result<Self> {
-        let sheet = Sheet::live(cv.clone(), w!("taskbar_lab_tiles"), Some(on_panel))?;
+        let sheet = Sheet::live(cv.clone(), w!("taskbar_lab_tiles"), Some(on_panel), None)?;
         let c = &cv.c;
         let body = cv.group(&sheet.root)?;
         let cut = c.CreateRoundedRectangleGeometry()?;
@@ -235,7 +237,7 @@ impl Tiles {
     }
 
     fn wanted(&self) -> Ground {
-        (self.rect, self.light, here().papers.load(Relaxed))
+        (self.rect, self.light, crate::desktop::number(), hue::now())
     }
 
     /// The glass takes a tenth of a second: it is asked for as soon as the pointer comes to the dots.
@@ -247,7 +249,7 @@ impl Tiles {
         self.asked = Some(want);
         let (tx, dpi, thread) = (self.news.0.clone(), self.scale, here().thread.load(Relaxed));
         crate::bar::spawn(move || {
-            let px = Behind::take(want.0, true).map(|b| calm(milk::clear(&milk::spread(&b, dpi), want.1, true), want.1));
+            let px = Behind::take(want.0, true).map(|b| calm(milk::clear(&milk::spread(&b, dpi), want.1, true, &want.3, 0), want.1));
             let _ = tx.send(News::Glass(want, px));
             sense::wake_up(thread);
         });

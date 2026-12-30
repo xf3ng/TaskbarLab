@@ -23,12 +23,13 @@ pub struct Pointer {
 }
 
 fn down(k: VIRTUAL_KEY) -> bool {
-    unsafe { GetAsyncKeyState(k.0 as i32) < 0 }
+    unsafe { GetAsyncKeyState(k.0 as i32) < 0 && !crate::snap::busy() }
 }
 
 fn place() -> Option<POINT> {
     let mut p = POINT::default();
-    unsafe { GetCursorPos(&mut p) }.is_ok().then_some(p)
+    // on a frozen screen it means no icon
+    (unsafe { GetCursorPos(&mut p) }.is_ok() && !crate::snap::busy()).then_some(p)
 }
 
 impl Pointer {
@@ -75,7 +76,7 @@ impl Pointer {
     pub fn step(&mut self, over: &mut Overlay, shown: Option<&State>, ready: bool, pull: bool, dpi: f32) -> Result<()> {
         let p = place();
         self.known = p.is_some();
-        let p = p.unwrap_or_default();
+        let p = p.unwrap_or(POINT { x: -32000, y: -32000 });
         let on_bar = native::on_bar(p);
         if p != self.at {
             if on_bar && !self.on_bar {

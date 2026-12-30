@@ -1,7 +1,7 @@
 //! What a material offers to whatever stands on it. What is around the icons decides on shapes, a tab, a pill, a well, and asks here
 //! which tones they have. None of them knows which material it is on, and a material knows none of them: each goes with each, and
 //! another one of either kind changes nothing of the other.
-use crate::{canvas::{Look, color}, config::MILK};
+use crate::{canvas::{Look, color}, config::MILK, taskbar::layout::INSET};
 use windows::UI::Color;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -16,21 +16,26 @@ pub struct Skin {
     kind: Kind,
     light: bool, // what lies on it is dark
     paper: bool, // the windows of programs are light
+    frame: Option<[f32; 3]>, // the line a theme has around its pieces
     pub low: bool, // it is lower than the bar
 }
 
-/// How a tab is made: it begins as a piece of the window and has to stand out from the bar.
+/// How a tab is made. It begins as an edge of a window, light or dark, and turns into the bar on its way down, which shows through: so it
+/// has the colour of the system, of the theme or of the wallpaper as the bar has it, and none of its own that would outdo the icon in it.
+/// The only strong colour there is the mark.
 pub struct Paper {
-    pub from: f32,  // its tone where it leaves the window
-    pub to: f32,    // and at its foot
-    pub cover: f32, // how much of the bar it hides
-    pub line: f32,  // a fine line inside its edge, dark when below 0
+    pub from: [f32; 3], // red, green, blue, where it leaves the window
+    pub to: [f32; 3],   // and at its foot
+    pub cover: f32,     // how much of the bar it hides at the foot
+    pub line: ([f32; 3], f32), // the line inside its edge, and how strong: that of the bar, which goes on around it
+    pub wide: f32, // how wide that is
+    pub edge: f32, // how far from the window it begins, where the line of the bar is
 }
 
 impl Skin {
     pub fn of(look: &Look) -> Self {
         let kind = if !look.glass { Kind::Native } else if look.config.glass == MILK { Kind::Milk } else { Kind::Clear };
-        Self { kind, light: look.lit, paper: look.paper, low: look.low }
+        Self { kind, light: look.lit, paper: look.paper, frame: look.config.theme().map(|t| t.frame), low: look.low }
     }
 
     /// Whether every thing on it has to be told from the bit of wallpaper right behind it.
@@ -62,22 +67,31 @@ impl Skin {
         }
     }
 
-    pub fn tab(&self) -> Paper {
-        let from = if self.paper { 251. } else { 50. };
-        match self.kind {
-            Kind::Native => Paper { from, to: from, cover: 1., line: 0. },
-            Kind::Clear => Paper { from, to: from, cover: 0.9, line: 0. },
-            // the capsule below is nearly as light, or as dark, as the window
-            Kind::Milk if self.paper => Paper { from, to: 255., cover: 1., line: -0.3 },
-            Kind::Milk => Paper { from, to: 92., cover: 1., line: 0.2 },
-        }
+    /// Whether what lies on a tab has to be dark.
+    pub fn bright(&self) -> bool {
+        self.paper
     }
 
-    /// The tab behind another one: a little darker, or lighter where all is dark, with a line, or it could not be told from the one in
-    /// front.
+    pub fn tab(&self) -> Paper {
+        // on a bar that is light where the windows are dark, or dark where they are light, it would be grey: less is seen through it
+        let cover = if self.light == self.paper { 0.66 } else { 0.88 };
+        let (from, to) = if self.paper { ([244.; 3], [252.; 3]) } else { ([32.; 3], [16., 14., 14.]) };
+        let white = match (self.kind, self.paper) { (_, true) => 0.95, (Kind::Native, _) => 0.26, (Kind::Milk, _) => 0.38, (Kind::Clear, _) => 0.42 };
+        let (line, wide) = self.frame.map_or((([255.; 3], white), 1.), |f| ((f, 0.92), 1.3));
+        Paper { from, to, cover, line, wide, edge: if self.low { INSET } else { 0. } }
+    }
+
+    /// How much is seen of a tab that only comes while the pointer is on an app. On a bar that is light where the windows are dark, or the other
+    /// way round, less of it would be neither, and the mark on it could not be told.
+    pub fn faint(&self) -> f32 {
+        if self.light == self.paper { 0.5 } else { 0.68 }
+    }
+
+    /// The tab behind another one: a little darker, or lighter where all is dark, or it could not be told from the one in front.
     pub fn back(&self) -> Paper {
-        let tone = if self.paper { 222. } else { 84. };
-        Paper { from: tone, to: tone, cover: 1., line: if self.paper { -0.22 } else { 0.18 } }
+        let t = self.tab();
+        let tone = if self.paper { [220.; 3] } else { [74.; 3] };
+        Paper { from: tone, to: tone, cover: 0.85, line: (t.line.0, t.line.1 * 0.7), ..t }
     }
 
     /// A well sunk into it, for the search box: a little darker than what is around, in the shadow of its upper edge, with light on the
@@ -113,7 +127,7 @@ mod tests {
     fn a_well_is_darkest_below_its_upper_edge_and_lit_at_the_lower() {
         for kind in [Kind::Native, Kind::Clear, Kind::Milk] {
             for light in [false, true] {
-                let px = Skin { kind, light, paper: light, low: false }.well((200, 48), 1.5);
+                let px = Skin { kind, light, paper: light, frame: None, low: false }.well((200, 48), 1.5);
                 let at = |x: usize, y: usize| { let i = (y * 200 + x) * 4; [px[i], px[i + 3]] };
                 assert!(at(100, 2)[1] > at(100, 24)[1] && at(100, 24)[0] == 0 && at(100, 47)[0] > 20, "{kind:?} {light}");
                 assert!(at(0, 0) == [0, 0] && px.chunks_exact(4).all(|p| p[0] <= p[3]));
@@ -122,11 +136,14 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_begins_as_the_window_and_can_be_told_from_the_bar() {
-        for (paper, window, milk) in [(true, 251., 235.), (false, 50., 62.)] {
-            let t = Skin { kind: Kind::Milk, light: paper, paper, low: true }.tab();
-            assert_eq!(t.from, window);
-            assert!((t.to - milk).abs() > 25. || t.line != 0.);
+    fn a_tab_has_the_tone_of_a_window_and_no_colour_and_the_bar_shows_through_its_foot() {
+        for kind in [Kind::Native, Kind::Clear, Kind::Milk] {
+            for (light, paper) in [(false, false), (false, true), (true, false), (true, true)] {
+                let t = Skin { kind, light, paper, frame: Some([240., 202., 116.]), low: true }.tab();
+                let grey = |c: [f32; 3]| c.iter().fold(0f32, |a, v| a.max((v - c[1]).abs())) <= 2.;
+                assert!(grey(t.from) && grey(t.to) && (t.from[0] > 128.) == paper && (t.to[0] > 128.) == paper);
+                assert!(t.cover < 1. && t.line == ([240., 202., 116.], 0.92) && t.edge == INSET);
+            }
         }
     }
 
@@ -134,8 +151,8 @@ mod tests {
     fn the_tab_behind_can_be_told_from_the_one_in_front() {
         for kind in [Kind::Native, Kind::Clear, Kind::Milk] {
             for paper in [false, true] {
-                let s = Skin { kind, light: paper, paper, low: false };
-                assert!((s.back().from - s.tab().from).abs() > 20. && s.back().line != 0.);
+                let s = Skin { kind, light: paper, paper, frame: None, low: false };
+                assert!((s.back().from[0] - s.tab().from[0]).abs() > 20. && s.back().line.1 > 0.);
             }
         }
     }

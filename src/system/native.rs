@@ -121,7 +121,7 @@ pub fn button_of<'a>(h: HWND, apps: impl Iterator<Item = &'a Button> + Clone) ->
 }
 
 /// What a program file calls itself.
-fn describe(path: &str) -> Option<String> {
+pub fn describe(path: &str) -> Option<String> {
     use windows::Win32::Storage::FileSystem::*;
     let path = HSTRING::from(path);
     unsafe {
@@ -280,7 +280,7 @@ pub fn full_screen() -> bool {
         let f = GetForegroundWindow();
         let mut class = [0u16; 64];
         let n = GetClassNameW(f, &mut class) as usize;
-        if f.is_invalid() || matches!(String::from_utf16_lossy(&class[..n]).as_str(), "ForegroundStaging" | "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow") {
+        if f.is_invalid() || matches!(String::from_utf16_lossy(&class[..n]).as_str(), "ForegroundStaging" | "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "taskbar_lab_shot" | "taskbar_lab_pin") {
             return false;
         }
         let (mut r, mut m) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });

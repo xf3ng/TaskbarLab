@@ -6,7 +6,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::{Direct3D::*, Direct3D11::*, Dwm::{DWMWA_EXCLUDED_FROM_PEEK, DwmSetWindowAttribute}};
 use windows::System::DispatcherQueueController;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::Win32::System::{LibraryLoader::GetModuleHandleW, WinRT::{*, Composition::*}};
+use windows::Win32::System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId, WinRT::{*, Composition::*}};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use std::mem::ManuallyDrop;
 use windows::core::*;
@@ -79,8 +79,8 @@ impl Sheet {
     }
 
     /// One that is there for clicks and keys.
-    pub fn live(cv: Canvas, class: PCWSTR, proc: WNDPROC) -> Result<Self> {
-        Self::make(class, proc, None, Some(cv), true)
+    pub fn live(cv: Canvas, class: PCWSTR, proc: WNDPROC, owner: Option<HWND>) -> Result<Self> {
+        Self::make(class, proc, owner, Some(cv), true)
     }
 
     fn make(class: PCWSTR, proc: WNDPROC, owner: Option<HWND>, cv: Option<Canvas>, live: bool) -> Result<Self> {
@@ -105,13 +105,23 @@ impl Sheet {
         }
     }
 
+    /// What belongs to another window goes just above that, the rest in front of everything.
     pub fn place(&self, r: RECT) -> Result<()> {
-        unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) }
+        let (next, flags) = match unsafe { GetWindow(self.hwnd, GW_OWNER) } {
+            Ok(owner) if !owner.is_invalid() => just_above(self.hwnd, owner),
+            _ => (HWND_TOPMOST, below_the_frozen()),
+        };
+        unsafe { SetWindowPos(self.hwnd, Some(next), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | flags) }
     }
 
     pub fn above(&self, below: HWND) {
         above(self.hwnd, below);
     }
+}
+
+/// While the screen is frozen for a picture nothing of ours comes in front.
+pub fn below_the_frozen() -> SET_WINDOW_POS_FLAGS {
+    if crate::snap::busy() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) }
 }
 
 pub fn is_above(hwnd: HWND, below: HWND) -> bool {
@@ -126,13 +136,105 @@ pub fn is_above(hwnd: HWND, below: HWND) -> bool {
     false
 }
 
+/// Where `hwnd` belongs among the windows when it is to lie over `below`: right above it and no higher, or where it is if that will do. In
+/// front of everything it would cover the menus that are open over the taskbar, and a frozen screen too.
+pub fn just_above(hwnd: HWND, below: HWND) -> (HWND, SET_WINDOW_POS_FLAGS) {
+    if is_above(hwnd, below) {
+        return (HWND_TOP, SWP_NOZORDER);
+    }
+    if lifted(below) {
+        return (HWND_TOPMOST, SET_WINDOW_POS_FLAGS(0));
+    }
+    (unsafe { GetWindow(below, GW_HWNDPREV) }.ok().filter(|h| !h.is_invalid()).unwrap_or(HWND_TOPMOST), SET_WINDOW_POS_FLAGS(0))
+}
+
+/// For Start and the like Windows takes the taskbar, and what belongs to it, to a layer above all other windows. Nothing tells the order there:
+/// asked for its neighbours a window names some of the layer below. No menu is open over the taskbar then.
+fn lifted(hwnd: HWND) -> bool {
+    unsafe { GetTopWindow(None) }.is_ok_and(|top| top != hwnd && !is_above(top, hwnd))
+}
+
 /// Stays above `below`. Looking is free; moving a window that belongs to Explorer's can take a second while Explorer is
 /// busy, and everything would stand still.
 pub fn above(hwnd: HWND, below: HWND) {
     if is_above(hwnd, below) {
         return;
     }
-    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING) };
+    let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOSENDCHANGING;
+    // all of them together: one by one they came to lie in the wrong order, and the island went and came for as long as Start was open
+    if lifted(below) {
+        let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, still) };
+        return;
+    }
+    // what stands on it goes first, the island: it would be covered until its own turn comes, and was seen to flash with Start
+    for h in owned(hwnd).into_iter().chain([hwnd]) {
+        let (next, flags) = just_above(h, below);
+        // without the last flag the taskbar came up as well, over every menu
+        let _ = unsafe { SetWindowPos(h, Some(next), 0, 0, 0, 0, still | SWP_NOOWNERZORDER | flags) };
+    }
+}
+
+/// The windows of this thread that belong to `hwnd`.
+fn owned(hwnd: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn each(h: HWND, to: LPARAM) -> BOOL {
+        unsafe { (*(to.0 as *mut Vec<HWND>)).push(h) };
+        true.into()
+    }
+    let mut all: Vec<HWND> = vec![];
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(each), LPARAM(&mut all as *mut _ as isize));
+        all.retain(|h| GetWindow(*h, GW_OWNER).is_ok_and(|o| o == hwnd));
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Small windows of our own, far away from what is on the screen.
+    fn window(owner: Option<HWND>) -> HWND {
+        unsafe { CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP | WS_VISIBLE, -31000, -31000, 1, 1, owner, None, None, None) }.unwrap()
+    }
+
+    #[test]
+    fn what_lies_over_the_taskbar_stays_below_an_open_menu() {
+        let bar = window(None);
+        let ours = window(Some(bar));
+        let menu = window(None);
+        let order = || is_above(menu, ours) && is_above(ours, bar);
+        assert!(order(), "at first");
+        above(ours, bar);
+        assert!(order(), "nothing to be done");
+        // the taskbar has climbed over ours, and the menu was opened after that
+        for h in [bar, menu] {
+            unsafe { SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) }.unwrap();
+        }
+        unsafe { SetWindowPos(ours, Some(bar), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER) }.unwrap();
+        above(ours, bar);
+        assert!(order(), "back over the taskbar and no higher");
+        for h in [menu, ours, bar] {
+            unsafe { DestroyWindow(h) }.unwrap();
+        }
+    }
+
+    #[test]
+    fn the_island_is_never_below_what_it_stands_on() {
+        let bar = window(None);
+        let ours = window(Some(bar));
+        let island = window(Some(ours));
+        // Windows has lifted the taskbar above both, as it does for Start
+        for (h, below) in [(island, bar), (ours, island)] {
+            unsafe { SetWindowPos(h, Some(below), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER) }.unwrap();
+        }
+        assert!(is_above(bar, island) && is_above(island, ours), "lifted");
+        above(ours, bar);
+        assert!(is_above(ours, bar), "ours is back");
+        assert!(is_above(island, ours), "and the island with it");
+        for h in [island, ours, bar] {
+            unsafe { DestroyWindow(h) }.unwrap();
+        }
+    }
 }
 
 impl Drop for Sheet {

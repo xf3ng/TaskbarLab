@@ -12,6 +12,14 @@ pub type Tone = [f32; 4]; // red, green, blue and how much of it covers what is 
 pub struct Mark {
     pub width: f32,
     pub color: [u8; 3],
+    pub done: f32, // of a download or a copy, 0 to 1. Its colour is that of this part then
+}
+
+impl Mark {
+    /// Whether it is no mark but the line of a download or a copy. That is 24 units long, wherever the window is, and the mark of the app in front 16.
+    pub fn progress(&self, u: f32) -> bool {
+        self.width > 20. * u
+    }
 }
 
 #[derive(Clone)]
@@ -102,7 +110,7 @@ mod tests {
 
     fn app(id: &str, at: i32) -> App {
         let button = Button { id: id.into(), name: id.into(), rect: RECT { left: at, top: 0, right: at + 44, bottom: 48 } };
-        App { button, windows: 1, mark: Mark { width: 6., color: [1, 2, 3] }, lit: 0., tint: None, badge: Some(Image { size: 1, px: vec![9; 4] }), empty: false, native: None }
+        App { button, windows: 1, mark: Mark { width: 6., color: [1, 2, 3], done: 0. }, lit: 0., tint: None, badge: Some(Image { size: 1, px: vec![9; 4] }), empty: false, native: None }
     }
 
     #[test]

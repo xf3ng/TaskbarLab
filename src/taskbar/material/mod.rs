@@ -2,23 +2,26 @@
 //! wants to know how it came out asks here: which pieces are seen, whether they are lower than the bar, what lies on the wallpaper.
 //!
 //!   native  that of Windows
+//!   shade   the shadow of windows on what native covers
 //!   clear   glass one can see through
 //!   milk    glass that keeps only the colours of the wallpaper
 //!   flow    how much of glass is seen, and how one kind turns into the other
 //!   skin    which tones each of them offers to what stands on it
-mod clear;
+pub mod clear;
 pub mod flow;
 pub mod milk;
 mod native;
+mod shade;
 pub mod skin;
 
 use super::plan::{self, Sides};
 use crate::canvas::{Canvas, Look, soft};
-use crate::{bar::here, config::MILK, desktop::Behind, state::State};
+use crate::{bar::here, config::MILK, desktop::Behind, hue, shadow::Shades, state::State};
 use clear::Clear;
 use flow::Flow;
 use milk::{Groups, Milk};
 use native::Cover;
+use shade::Shaded;
 use std::sync::atomic::Ordering::Relaxed;
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -38,12 +41,13 @@ pub struct Material {
     cv: Canvas,
     root: ContainerVisual,
     cover: Cover,
+    shaded: Shaded, // on it
     clear: Clear,
     milk: Option<Milk>, // above the clear one
     groups: Groups, // what lies together on it
     behind: Option<Behind>,
     plain: Option<[u8; 3]>, // its colour, when it has only one
-    through: Option<(Behind, (u32, bool))>, // the same as it is seen through clear glass: which, and in the light mode or not
+    through: Option<(Behind, (u32, bool, f32))>, // the same as it is seen through clear glass: which, and in the light mode or not
     taken: u32, // how often that has changed
     size: (i32, i32), // of the taskbar
     slots: ([RECT; 3], f32), // its pieces as the layout has them, and the radius of their corners
@@ -55,7 +59,7 @@ impl Material {
     /// `on`: the window everything is in.
     pub fn new(cv: &Canvas, to: &ContainerVisual, on: HWND) -> Result<Self> {
         let (cover, clear) = (Cover::new(cv, on)?, Clear::new(cv, to)?);
-        Ok(Self { cv: cv.clone(), root: to.clone(), cover, clear, milk: None, groups: Groups::default(), behind: None, plain: None, through: None, taken: 0, size: (0, 0), slots: Default::default(), sides: [1.; 3], flow: Flow::default() })
+        Ok(Self { cv: cv.clone(), root: to.clone(), cover, shaded: Shaded::new(cv, to)?, clear, milk: None, groups: Groups::default(), behind: None, plain: None, through: None, taken: 0, size: (0, 0), slots: Default::default(), sides: [1.; 3], flow: Flow::default() })
     }
 
     // ---------------------------------------------------------------- what it is told
@@ -67,9 +71,14 @@ impl Material {
         self.taken += 1;
     }
 
+    /// Windows throw another shadow beside the pieces.
+    pub fn shades(&mut self, s: Shades) {
+        self.shaded.told(s);
+    }
+
     /// The mode of Windows, or the desktop, may be another one. Glass on its way out stays what it was.
     pub fn tone(&mut self, look: &Look) {
-        let now = (self.taken, look.light);
+        let now = (self.taken, look.light, hue::now().dim());
         if let Some(b) = self.behind.as_ref().filter(|_| look.config.glass > 0 && look.config.glass != MILK && self.through.as_ref().is_none_or(|t| t.1 != now)) {
             self.through = Some((b.through(look.light), now));
             self.clear.fresh = true;
@@ -105,6 +114,11 @@ impl Material {
     /// The desktop behind this very taskbar.
     fn desk(&self) -> Option<&Behind> {
         self.behind.as_ref().filter(|b| b.size() == self.size)
+    }
+
+    /// The same for a piece that is not one of the taskbar but has to look like them, and how often it was another one.
+    pub fn shared(&self) -> Option<(&Behind, u32)> {
+        self.desk().map(|b| (b, self.taken))
     }
 
     /// The same as it is seen through the glass, for what lies on that.
@@ -179,6 +193,7 @@ impl Material {
         let wanted = !self.covers() && (plan::now().sides == Sides::Pointer || self.sides != [1.; 3]);
         self.cover.plain(self.plain)?;
         self.cover.show(self.slots.0, self.sides, wanted, look)?;
+        self.shaded.show(self.cover.parts(), look)?;
         Ok(busy)
     }
 
@@ -188,6 +203,10 @@ impl Material {
         let there = look.glass && self.desk().is_some();
         let mut busy = self.flow.step(there, look.config.glass == MILK, !here().veiled.load(Relaxed), dt);
         let (Flow { seen, milky, stays, .. }, none) = (self.flow, self.flow.none());
+        if !none && hue::moves() {
+            busy = true;
+            self.tone(look);
+        }
         if none || milky == 0. {
             if let Some(m) = self.milk.take() {
                 self.root.Children()?.Remove(&m.root)?;

@@ -2,7 +2,7 @@
 //! has its own tab already, so there only the one behind comes.
 use super::tab::{DEEP, shape, turn};
 use crate::canvas::{Canvas, Look, step};
-use crate::{frame, native, skin::{Paper, Skin}};
+use crate::{frame, native, skin::Skin};
 use std::time::{Duration, Instant};
 use windows::UI::Composition::*;
 use windows::core::*;
@@ -74,11 +74,16 @@ impl Peek {
                 l.at = at;
             }
             let (first, more) = on.map_or((false, false), |(_, _, active, more)| (!active, more));
+            // for an app that is not in front they are only an offer: fainter than the tab of the one that is
+            let faint = if first { look.skin().faint() } else { 1. };
             // the one behind follows
             let ready = !first || l.seen[1] > 0.2;
             for (k, there) in [more && ready, first].into_iter().enumerate() {
                 let seen = step(l.seen[k], if there { 1. } else { 0. }, if there { 20. } else { 24. } * swift);
                 busy |= seen != l.seen[k];
+                if on.is_some() {
+                    l.tabs[k].SetOpacity(faint)?;
+                }
                 l.seen[k] = seen;
                 let out = 1. - (1. - seen).powi(3); // quick at first
                 let into = (out - 1.) * self.size.1;
@@ -102,7 +107,7 @@ impl Peek {
         Ok(busy)
     }
 
-    /// Both pictures for another material, light or size of the bar.
+    /// Both pictures for another material, colour or size of the bar.
     fn draw(&mut self, look: &Look) -> Result<()> {
         for l in self.leaves.drain(..) {
             for v in &l.tabs {
@@ -110,8 +115,8 @@ impl Peek {
             }
         }
         let body = 44. * frame::app() - 4. * look.scale;
-        self.brushes = [(DEEP - LESS, look.skin().back()), (DEEP, Paper { cover: 1., ..look.skin().tab() })].into_iter().map(|(deep, paper)| {
-            let (px, w, h) = shape(body, deep, look.scale, paper);
+        self.brushes = [(DEEP - LESS, look.skin().back(), Some((ASIDE * frame::app(), DEEP))), (DEEP, look.skin().tab(), None)].into_iter().map(|(deep, paper, aside)| {
+            let (px, w, h) = shape(body, deep, look.scale, &paper, aside);
             // both pictures have the same size, so that they lie at the same place
             self.size = (w as f32, (DEEP * look.scale).ceil() + (3. * look.scale).ceil());
             let mut all = vec![0u8; w as usize * self.size.1 as usize * 4];

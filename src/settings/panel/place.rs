@@ -1,9 +1,10 @@
 //! Where everything in the window is, in logical pixels. The same list serves the pointer, the keyboard and the ring that shows where that is.
-use super::{rows::{EXTRA, LINES, MAIN, ROWS, apart}, state::{S, Spot}};
-use crate::settings::words::{T, wide};
+use super::{rows::{COLOR, EXTRA, LINES, MAIN, ROWS, apart}, state::{S, Spot}};
+use crate::config::KEYED;
+use crate::settings::{keys::{Keys, held}, words::{T, wide}};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
-pub const SIZE: (f32, f32) = (400., 612.);
+pub const SIZE: (f32, f32) = (400., 658.);
 const SIDE: f32 = 20.;
 const SPAN: f32 = SIZE.0 - 2. * SIDE;
 const FOOT: f32 = SIZE.1 - 54.;
@@ -40,7 +41,9 @@ pub fn line(k: usize) -> D2D_RECT_F {
 
 /// One of the names at the end of a line. Between two of them on the way.
 pub fn name(k: usize, at: f32) -> D2D_RECT_F {
-    let (r, w): (_, Vec<f32>) = (line(k), (ROWS[LINES[k]].names)().iter().map(|n| wide(n.say(), 13.) + 22.).collect());
+    // a colour is a dot, its name is beside the label
+    let of = |n: &T| if LINES[k] == COLOR { 27. } else { wide(n.say(), 13.) + 22. };
+    let (r, w): (_, Vec<f32>) = (line(k), (ROWS[LINES[k]].names)().iter().map(of).collect());
     slide(&w, r.right, (r.top + r.bottom) / 2., 30., at)
 }
 
@@ -54,7 +57,14 @@ fn slide(w: &[f32], right: f32, middle: f32, high: f32, at: f32) -> D2D_RECT_F {
 
 // ---------------------------------------------------------------- the other page
 
-pub const REST: usize = 6; // two extras, the start with Windows, the language, back to plain Windows, quitting
+// the extras come first, then these: another extra moves them on by itself
+pub const KEYS: usize = EXTRA.len(); // the keys, a line each
+pub const AUTO: usize = KEYS + KEYED; // the start with Windows
+pub const SPEECH: usize = AUTO + 1; // the language
+pub const PLAIN: usize = AUTO + 2; // back to plain Windows
+pub const LEAVE: usize = AUTO + 3; // quitting
+#[cfg(test)]
+pub const REST: usize = AUTO + 4;
 
 pub fn rest(k: usize) -> D2D_RECT_F {
     rect(SIDE, 40. + k as f32 * TALL, SPAN, TALL)
@@ -65,9 +75,21 @@ pub fn switch(k: usize) -> D2D_RECT_F {
     rect(r.right - 40., (r.top + r.bottom) / 2. - 10.5, 40., 21.)
 }
 
+/// What is written in the place for keys, and where that is. `now`: what is held while others are being chosen.
+pub fn keys(k: usize, own: Keys, now: Option<u8>) -> (String, D2D_RECT_F) {
+    let text = match (now, own) {
+        (Some(0), _) => T("按下快捷键…", "按下快速鍵…", "Press keys…").say().into(),
+        (Some(m), _) => held(m) + "…",
+        (_, Keys::NONE) => T("无", "無", "None").say().into(),
+        _ => own.text(),
+    };
+    let (r, w) = (rest(KEYS + k), (wide(&text, 13.) + 24.).max(48.));
+    (text, rect(r.right - w, (r.top + r.bottom) / 2. - 15., w, 30.))
+}
+
 pub const LANGS: [&str; 3] = ["简", "繁", "EN"];
 pub fn lang(at: f32) -> D2D_RECT_F {
-    let r = rest(3);
+    let r = rest(SPEECH);
     slide(&[40.; 3], r.right - 3., (r.top + r.bottom) / 2., 28., at)
 }
 
@@ -77,15 +99,15 @@ fn button(text: T, right: f32, middle: f32) -> D2D_RECT_F {
     rect(right - w, middle - 16., w, 32.)
 }
 
-pub const BACK: T = T("撤销", "復原", "Undo");
-pub const KEEP: T = T("设为默认", "設為預設", "Keep");
+pub const BACK: T = T("还原", "還原", "Undo");
+pub const KEEP: T = T("保存", "儲存", "Save");
 pub const NATIVE: T = T("恢复", "恢復", "Restore");
 pub const QUIT: T = T("退出", "結束", "Quit");
 pub const MORE: [T; 2] = [T("更多", "更多", "More"), T("‹ 返回", "‹ 返回", "‹ Back")];
 
 pub fn rest_button(k: usize) -> D2D_RECT_F {
     let r = rest(k);
-    button(if k == 4 { NATIVE } else { QUIT }, r.right, (r.top + r.bottom) / 2.)
+    button(if k == PLAIN { NATIVE } else { QUIT }, r.right, (r.top + r.bottom) / 2.)
 }
 
 pub const FOOT_LINE: f32 = FOOT;
@@ -108,9 +130,10 @@ pub fn spots() -> Vec<(Spot, D2D_RECT_F)> {
     let mut all: Vec<(Spot, D2D_RECT_F)> = vec![];
     if open {
         all.extend(EXTRA.iter().enumerate().map(|(k, row)| (Spot::Switch(*row), rest(k))));
-        all.push((Spot::Auto, rest(2)));
+        all.extend((0..KEYED).map(|k| (Spot::Keys(k), rest(KEYS + k))));
+        all.push((Spot::Auto, rest(AUTO)));
         all.extend((0..LANGS.len()).map(|k| (Spot::Lang(k), lang(k as f32))));
-        all.extend([(Spot::Native, rest_button(4)), (Spot::Quit, rest_button(5))]);
+        all.extend([(Spot::Native, rest_button(PLAIN)), (Spot::Quit, rest_button(LEAVE))]);
     } else {
         for (k, row) in MAIN.iter().enumerate() {
             let n = (ROWS[*row].names)().len();
@@ -149,7 +172,7 @@ mod tests {
                 assert!(r.left >= 0. && r.top >= 0. && r.right <= SIZE.0 && r.bottom <= SIZE.1 && r.right - r.left >= 24. && r.bottom - r.top >= 24., "{s:?} {r:?}");
                 assert_eq!(hit(((r.left + r.right) / 2., (r.top + r.bottom) / 2.)), Some(*s));
             }
-            assert!(line(LINES.len() - 1).bottom <= FOOT && rest(REST - 1).bottom <= FOOT && tile(1, 0, 3).bottom <= line(0).top);
+            assert!(line(LINES.len() - 1).bottom <= FOOT && rest(REST - 1).bottom <= FOOT && tile(1, 0, 2).bottom <= line(0).top);
         }
     }
 
@@ -158,9 +181,16 @@ mod tests {
         for lang in 1..4 {
             words::speak(lang);
             for (k, row) in LINES.iter().enumerate() {
-                assert!(SIDE + wide(ROWS[*row].label.say(), 14.) + 8. < name(k, 0.).left, "{}", ROWS[*row].label.say());
+                let own = if *row == COLOR { crate::hue::NAMES.iter().fold(0f32, |a, n| a.max(wide(n.say(), 13.))) + 10. } else { 0. };
+                assert!(SIDE + wide(ROWS[*row].label.say(), 14.) + own + 8. < name(k, 0.).left, "{}", ROWS[*row].label.say());
             }
             assert!(EXTRA.iter().all(|r| wide(ROWS[*r].hint.say(), 12.) < SPAN - 50.));
+            // what is said about keys ends before the keys
+            let long = Keys::of(3, 0x53).unwrap();
+            for (own, now, record) in [(long, None, None), (long, Some(0), Some((0, false))), (long, Some(7), Some((0, true))), (Keys::NONE, None, None)] {
+                let (text, r) = keys(0, own, now);
+                assert!((0..KEYED).all(|k| SIDE + wide(super::super::paint::pressed(k, record.map(|r: (usize, bool)| (k, r.1))).say(), 12.) < r.left), "{text}");
+            }
             assert!(MAIN.iter().flat_map(|r| (ROWS[*r].names)()).all(|n| wide(n.say(), 13.) < 110.));
             assert!(more(false).right < foot()[0].left && more(true).right < foot()[0].left);
         }

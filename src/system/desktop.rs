@@ -27,7 +27,23 @@ fn colour() -> Option<[u8; 3]> {
     }
 }
 
+/// A number for the wallpaper as it is now. Another one is there only a while after that is told, and fades in: whoever took a picture of it
+/// before then has to take one more.
+pub fn number() -> u64 {
+    count(here().papers.load(Relaxed), here().desks.load(Relaxed), crate::sense::now())
+}
+
+fn count(told: u64, found: u64, now: u64) -> u64 {
+    told + found + (now >= told + 3000) as u64
+}
+
 impl Behind {
+    /// What is behind a piece of the taskbar, `r` in its coordinates, as the taskbar itself has it.
+    pub fn part(&self, r: RECT) -> Self {
+        let (w, h) = (r.right - r.left + 2 * PAD, r.bottom - r.top + 2 * PAD);
+        Self { w, h, px: (0..w * h).map(|i| self.pixel(r.left - PAD + i % w, r.top - PAD + i / w)).collect() }
+    }
+
     /// Takes it from the desktop window itself, whatever lies over it. That takes some 50 ms. `sure`: it is taken as it is, also when all is black.
     pub fn take(bar: RECT, sure: bool) -> Option<Self> {
         let m = native::screen();
@@ -150,6 +166,14 @@ impl Behind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_wallpaper_is_looked_at_once_more_when_it_is_there() {
+        let (at_once, later, next) = (count(5000, 2, 5010), count(5000, 2, 8000), count(9000, 2, 9000));
+        assert!(at_once < later && later < next && count(5000, 3, 8000) > later);
+        assert_eq!(count(5000, 2, 7999), at_once);
+        assert_eq!(count(5000, 2, 99999), later, "and then it is not taken again and again");
+    }
 
     #[test]
     fn one_colour_is_told_from_a_picture_also_when_it_is_black() {

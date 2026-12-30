@@ -76,6 +76,10 @@ impl Strip {
 
     // ---------------------------------------------------------------- what it is made of
 
+    pub fn shades(&mut self, s: crate::shadow::Shades) {
+        self.material.shades(s);
+    }
+
     pub fn behind(&mut self, b: Behind) {
         self.material.behind(b);
     }
@@ -100,6 +104,10 @@ impl Strip {
         self.material.tone(look);
         (look.glass, look.lit) = self.material.glass(self.content.ready, look);
         look.low = self.material.low(look);
+    }
+
+    pub fn shared(&self) -> Option<(&Behind, u32)> {
+        self.material.shared()
     }
 
     pub fn wallpaper(&self, look: &Look) -> Option<&Behind> {
@@ -164,6 +172,14 @@ impl Strip {
             (Some(v), None) | (None, Some(v)) => at(v),
             (None, None) => at(x),
         }
+    }
+
+    /// The colour a piece of the bar of Windows would have at `x`. Blue, green, red. Where the pieces beside the apps have no frame only that of
+    /// the apps is sure: its end that is nearer.
+    pub fn plain(&self, x: f32, look: &Look) -> [u8; 3] {
+        let (a, b) = ends(&self.slots[APPS], look.wide());
+        let x = if self.sides.0 == [1.; 3] { x } else if x < (a + b) as f32 / 2. { a as f32 } else { b as f32 };
+        self.base(1, x, look).map(|v| v.round() as u8)
     }
 
     /// New colours of the bar. Something of ours `covers` a stretch of it: there it is taken for what it is on both sides.

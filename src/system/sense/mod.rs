@@ -18,7 +18,7 @@ pub use colors::sample;
 pub use kept::{settings_changed, watch_settings};
 pub use told::{Hooks, on_shell};
 
-use crate::{bar::here, desktop::Behind, frame::Colors, state::State};
+use crate::{bar::here, desktop::Behind, frame::Colors, shadow::Shades, state::State};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
@@ -27,6 +27,7 @@ use windows::Win32::UI::{Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTIN
 
 pub enum Update {
     Behind(Behind),
+    Shades(Shades),
     State(State),
     Colors(Colors, u64), // and when they were taken, ms
 }
@@ -101,7 +102,7 @@ pub fn cover(on: bool) {
 }
 
 pub fn covered() -> bool {
-    here().cover.load(Relaxed) || now() - here().uncovered.load(Relaxed) < 200
+    crate::snap::busy() || here().cover.load(Relaxed) || now() - here().uncovered.load(Relaxed) < 200
 }
 
 /// To be called by the main loop: it is woken when there is news.

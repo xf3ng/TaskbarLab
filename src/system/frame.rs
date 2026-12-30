@@ -35,6 +35,13 @@ pub struct Picture {
     pub px: Vec<u8>, // BGRA
 }
 
+impl Picture {
+    /// The same once more. It can be large, so it is said where that is done.
+    pub fn twin(&self) -> Self {
+        Self { w: self.w, h: self.h, px: self.px.clone() }
+    }
+}
+
 /// Runs `draw` on a fresh 32-bit bitmap and returns its pixels.
 pub fn paint(w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> Option<Picture> {
     cut(w, h, RECT { left: 0, top: 0, right: w, bottom: h }, draw)
@@ -68,6 +75,7 @@ fn cut(w: i32, h: i32, part: RECT, draw: impl FnOnce(HDC) -> bool) -> Option<Pic
 }
 
 pub fn native(bar: RECT) -> Option<Picture> {
+    crate::shape::TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     picture(native::hwnd()?, bar)
 }
 
@@ -105,11 +113,11 @@ pub fn rim(scale: f32) -> i32 {
 
 /// The two lines across the bar at which its colours are read. They must be free of what we draw, or we would copy ourselves for ever and
 /// never see that it has changed. Of a piece the side with the marks is ours, whatever hangs at the other one.
-fn rows(thick: i32, rim: i32, piece: bool, decor: bool, last: bool) -> [i32; 2] {
+fn rows(thick: i32, rim: i32, piece: bool, (decor, under): (bool, bool), last: bool) -> [i32; 2] {
     let (first, end) = (rim, thick - 1 - rim);
     match (piece, decor) {
         (true, _) => [if last { first } else { end }; 2],
-        (_, true) => [end; 2],
+        (_, true) => [if under { first } else { end }; 2],
         _ => [first, end],
     }
 }
@@ -141,7 +149,7 @@ pub fn colors(bar: RECT, scale: f32) -> Option<Colors> {
     let decor = wide && here().decor.load(Relaxed);
     let rim = rim(scale) + here().inset.load(Relaxed);
     let piece = here().inset.load(Relaxed) > 0;
-    let rows = rows(thick, rim, piece, decor, marks_last(wide));
+    let rows = rows(thick, rim, piece, (decor, here().under.load(Relaxed)), marks_last(wide));
     let p = paint(if wide { long } else { 2 }, if wide { 2 } else { long }, |dc| unsafe {
         let s = GetDC(None);
         let ok = rows.iter().enumerate().all(|(i, at)| {
@@ -371,10 +379,10 @@ mod tests {
     #[test]
     fn colours_are_never_read_off_our_own_ground() {
         for decor in [false, true] {
-            assert_eq!(rows(72, 10, true, decor, true), [10; 2], "of a piece the lower side is covered");
-            assert_eq!(rows(72, 10, true, decor, false), [61; 2]);
+            assert_eq!(rows(72, 10, true, (decor, false), true), [10; 2], "of a piece the lower side is covered");
+            assert_eq!(rows(72, 10, true, (decor, false), false), [61; 2]);
         }
-        assert_eq!((rows(72, 4, false, false, true), rows(72, 4, false, true, true)), ([4, 67], [67, 67]));
+        assert_eq!((rows(72, 4, false, (false, false), true), rows(72, 4, false, (true, false), true), rows(72, 4, false, (true, true), true)), ([4, 67], [67, 67], [4, 4]));
     }
 
     /// The button of an app that has just been opened, seen on another computer: a white square was left behind the icon.
@@ -412,4 +420,28 @@ mod tests {
         }
     }
 
+    /// While Edge fetched a file it was taken for the app in front, beside the one that was.
+    #[test]
+    fn a_download_is_not_the_mark_of_the_app_in_front() {
+        for u in [1f32, 1.25, 1.5, 2., 2.5] {
+            crate::bar::enter(format!("download {u}"));
+            set_units(u, u);
+            let (w, h) = ((132. * u) as i32, (48. * u) as i32); // wider than high, as the bar is
+            // so many units of it are green, the rest is a thin grey line
+            let mark = |long: f32, done: f32| {
+                let px = (0..h).flat_map(|y| (0..w).flat_map(move |x| {
+                    let at = (x - w / 2) as f32 / u + long / 2.;
+                    if (y - h / 2 - (17.6 * u) as i32).abs() > 1 || !(0. ..long).contains(&at) { [217, 217, 217, 255] } else if at < done { [90, 178, 0, 255] } else { [121, 121, 121, 255] }
+                })).collect();
+                let rect = RECT { left: 0, top: 0, right: w, bottom: h };
+                Picture { px, w, h }.mark(&native::Button { id: "a".into(), name: "a".into(), rect }, rect, u)
+            };
+            for done in [0., 3., 11., 20., 24.] {
+                let m = mark(24., done);
+                assert!(m.progress(u) && (m.done - done / 24.).abs() < 0.06 && (done == 0. || m.color == [90, 178, 0]), "{u}, {done}: {m:?}");
+            }
+            assert_eq!(mark(16., 16.).done, 0.);
+            assert!(!mark(16., 16.).progress(u) && mark(16., 16.).width > 9. * u && mark(6., 0.).width < 9. * u, "{u}");
+        }
+    }
 }

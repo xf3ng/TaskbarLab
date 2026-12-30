@@ -17,10 +17,14 @@
 mod system;
 // what is drawn: the bar, the icons on it, what its material offers to them, a theme over both, and the window they are in
 mod canvas;
+mod flyout;
 mod icons;
 mod image;
+mod island;
 mod items;
 mod overlay;
+mod pen;
+mod snap; // pictures of the screen, and those that stay on it
 mod tiles;
 mod taskbar;
 mod theme;
@@ -32,7 +36,7 @@ mod session;
 use icons::{hand::follow, icon::picture as icon};
 use items::{search, shown};
 use settings::{config, menu, panel};
-use system::{badge, bar, desktop, frame, light, listen, log, mouse, native, row, sense, shape, state, tray, window};
+use system::{badge, bar, desktop, frame, hue, light, listen, log, mouse, native, row, sense, shadow, shape, state, tray, window};
 use taskbar::{layout, material::skin};
 
 use bar::QUIT;
@@ -122,7 +126,7 @@ fn main() -> Result<()> {
     log!("start {} ({})", env!("CARGO_PKG_VERSION"), if crashes > 0 { "after a crash" } else { "asked for" });
     let kept = config::Config::load();
     let first = kept.is_none();
-    let kept = kept.unwrap_or_default();
+    let kept = kept.unwrap_or_else(config::Config::first);
     // after a crash it goes on with what was there
     let set = if crashes > 0 { config::Config::last() } else { None }.unwrap_or_else(|| kept.clone());
     light::look();
@@ -132,10 +136,11 @@ fn main() -> Result<()> {
     unsafe { SetConsoleCtrlHandler(Some(on_ctrl), true)? };
     sense::watch_settings();
     if first {
-        // all is as Windows has it until something is chosen
+        // but for the island all is as Windows has it until something is chosen
         kept.save();
         panel::open();
     }
+    snap::start();
     let r = session::keep(mode, seconds);
     panel::close();
     log!("end: {}", if QUIT.load(Relaxed) { "asked for" } else if r.is_err() { "too many errors" } else { "stopped" });

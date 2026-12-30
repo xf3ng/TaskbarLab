@@ -29,7 +29,7 @@ impl Icons {
         }
         // on its way from long to short a mark has a colour of its own, which is neither the one nor the other
         let whole = if active { a.mark.width > 15.2 * u } else { a.mark.width < 7. * u };
-        if a.tint.is_none() && a.mark.width > 2. && a.mark.width < 24. * u && whole {
+        if a.tint.is_none() && a.mark.width > 2. && !a.mark.progress(u) && whole {
             self.pills[active as usize] = a.mark;
         }
         (l.seen, l.tint, l.windows) = (a.mark, a.tint, a.windows);
@@ -40,7 +40,9 @@ impl Icons {
     }
 
     pub fn relight(&mut self, look: &Look) {
-        let s = Signs { told: self.front.as_ref().map(|f| f.0.as_deref()), fore: self.fore.as_deref(), pills: self.pills, glow: self.glow.0, accent: self.accent };
+        let u = frame::app();
+        let sure = self.fore.as_ref().is_some_and(|id| self.pieces.iter().any(|p| !p.motion.gone && p.key == *id && p.base.as_ref().is_some_and(|b| b.seen.width > 9. * u)));
+        let s = Signs { sure, told: if self.alone { Some(None) } else { self.front.as_ref().map(|f| f.0.as_deref()) }, fore: self.fore.as_deref(), pills: self.pills, glow: self.glow.0, accent: self.accent };
         for p in self.pieces.iter_mut().filter(|p| !p.motion.gone) {
             if let Some(b) = &mut p.base {
                 b.light(&p.key, &s, look);
@@ -58,6 +60,13 @@ impl Icons {
     pub fn front(&mut self, id: Option<String>, look: &Look) {
         if id.as_ref().is_none_or(|id| self.find(id).is_some()) {
             self.front = Some((id, Instant::now()));
+            self.relight(look);
+        }
+    }
+
+    /// None of them is in front, or it is as Windows tells it again.
+    pub fn alone(&mut self, yes: bool, look: &Look) {
+        if std::mem::replace(&mut self.alone, yes) != yes {
             self.relight(look);
         }
     }

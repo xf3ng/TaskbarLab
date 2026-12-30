@@ -15,7 +15,7 @@
 mod badge;
 pub mod hand;
 pub mod icon;
-mod state;
+pub mod state;
 mod wears;
 
 use crate::canvas::{Canvas, Look};
@@ -75,6 +75,7 @@ pub struct Icons {
     pills: [Mark; 2], // the mark of an app that runs and of the one in front, as last seen
     accent: [f32; 3], // of Windows, red, green, blue
     front: Option<(Option<String>, Instant)>, // Windows has just told which one is in front, or none: the picture is a moment behind
+    alone: bool, // none is, whatever the picture says: a card of ours is in front
     fore: Option<String>, // the one that is in front, for those whose mark says something else
     pace: (Option<POINT>, f32), // the pointer and how fast it is, in pixels a second
     pressed: bool, // the button of the mouse is held on the taskbar
@@ -110,8 +111,8 @@ impl Icons {
     pub fn new(cv: &Canvas, body: &ContainerVisual) -> Result<Self> {
         let plates = cv.group(body)?; // below the icons to come
         Ok(Self {
-            cv: cv.clone(), tab: tab::Tab::new(cv, &plates)?, peek: peek::Peek::new(cv, &plates)?, items: Items::new(cv, &plates)?, plates, body: body.clone(), spots: HashMap::new(), pieces: vec![], pictures: HashMap::new(), shelf: HashMap::new(), bits: Bits::new(cv, body)?, fence: RECT::default(), opened: None, parts: None, banged: false, tried: HashMap::new(), shares: HashMap::new(), badges: HashMap::new(), taken: HashMap::new(),
-            glow: (0., 0.), pills: Default::default(), accent: [0., 120., 212.], front: None, fore: None, pace: (None, 0.), pressed: false, tapped: None, began: Instant::now(), drag: None, hand: None,
+            cv: cv.clone(), tab: tab::Tab::new(cv, &plates, tab::Whose::Apps)?, peek: peek::Peek::new(cv, &plates)?, items: Items::new(cv, &plates)?, plates, body: body.clone(), spots: HashMap::new(), pieces: vec![], pictures: HashMap::new(), shelf: HashMap::new(), bits: Bits::new(cv, body)?, fence: RECT::default(), opened: None, parts: None, banged: false, tried: HashMap::new(), shares: HashMap::new(), badges: HashMap::new(), taken: HashMap::new(),
+            glow: (0., 0.), pills: Default::default(), accent: [0., 120., 212.], front: None, alone: false, fore: None, pace: (None, 0.), pressed: false, tapped: None, began: Instant::now(), drag: None, hand: None,
         })
     }
 
@@ -333,7 +334,7 @@ impl Icons {
         let merged = look.config.mark == MERGED && !look.labels;
         let along = |i: &Piece| if look.wide() { i.motion.at.0 } else { i.motion.at.1 };
         let front = self.pieces.iter().find(|i| !i.motion.gone && i.base.as_ref().is_some_and(|b| b.active));
-        let front = front.filter(|_| merged).map(along);
+        let front = front.filter(|_| merged).map(|i| (i.key.as_str(), along(i)));
         let mut busy = self.tab.step(front, look, beat.quick())?;
         busy |= self.items.step(p, beat.quick(), beat.swift())?;
         if let Some((x, y)) = self.items.sheds(look) {
@@ -344,6 +345,7 @@ impl Icons {
         let on = self.pieces.iter().filter(|i| merged && (pace < 1600. || self.peek.has(&i.key)) && self.drag.is_none() && i.leaf() && beat.over(&i.area));
         let on = on.filter_map(|i| i.base.as_ref().map(|b| (i.key.as_str(), along(i), b.active, b.windows > 1))).next();
         busy |= self.peek.step(on, look, beat.swift())?;
+        let waits = self.tab.leaves();
         if let Some(h) = &mut self.hand {
             busy = true;
             if !h.step(p.or(self.pace.0).unwrap_or_default(), look.paper, dt)? {
@@ -399,7 +401,7 @@ impl Icons {
             let leaf = merged && i.leaf();
             if let Some(b) = &mut i.base {
                 let m = &i.motion;
-                busy |= b.step(&beat, look, m.at, !m.gone, hand.over && !hand.held, m.dip.0, hover, leaf, moved)?;
+                busy |= b.step(&beat, look, m.at, !m.gone, hand.over && !hand.held, m.dip.0, hover, leaf, waits, moved)?;
             }
             if moved {
                 i.place(look, drag.map_or(1., |d| d.zoom), room)?;

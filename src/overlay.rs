@@ -5,7 +5,7 @@
 //! icons and badges are drawn here, and the system's own row below is never seen while ours is there. Nothing changes hands
 //! when something moves, so nothing can flash or show a seam.
 use crate::canvas::{Canvas, Look, PACE, Sheet, soft};
-use crate::{bar::here, config::Config, desktop::Behind, frame::{self, Colors}, icons::{Icons, Landing}, items::widgets::{Sky, sky}, light, native, sense, state::State, taskbar::{Strip, layout::{INSET, hook}}, theme::{decor::Decor, dress::{Air, Dress, dark}}};
+use crate::{bar::here, config::Config, desktop::Behind, frame::{self, Colors}, icons::{Icons, Landing}, items::widgets::{Sky, sky}, light, native, sense, shadow::Shades, state::State, taskbar::{Strip, layout::{INSET, hook}, plan}, theme::{decor::Decor, dress::{Air, Dress, dark}}};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::*;
@@ -32,6 +32,7 @@ pub struct Overlay {
     cover: (f32, f32), // how much of `skin` and `body` is seen, and the goal
     leave: Option<f32>, // 0..1 on the way off the screen
     room: i32, // our window reaches this far above the taskbar, for icons that jump
+    beside: Option<(f32, f32)>, // the stretch of the bar the tab of the island covers
     shown: bool,
     pressed: bool, // the button of the mouse is held on the bar
     click: bool,   // and has just gone down
@@ -73,7 +74,7 @@ impl Overlay {
             body.SetOpacity(0.)?;
             let strip = Strip::new(&cv, &root, &skin, sheet.hwnd)?;
             let icons = Icons::new(&cv, &body)?;
-            Ok(Self { sheet, cv, root, skin, body, strip, icons, decor: None, dress: None, leaving: vec![], sky: Sky::default(), look: Look::default(), cover: (0., 0.), leave: None, room: 0, shown: false, pressed: false, click: false })
+            Ok(Self { sheet, cv, root, skin, body, strip, icons, decor: None, dress: None, leaving: vec![], sky: Sky::default(), look: Look::default(), cover: (0., 0.), leave: None, room: 0, beside: None, shown: false, pressed: false, click: false })
         }
     }
 
@@ -112,7 +113,11 @@ impl Overlay {
         }
         self.look.at = native::bar_rect(); // it may be on its way in or out
         let at = self.look.at;
-        unsafe { SetWindowPos(self.sheet.hwnd, Some(HWND_TOPMOST), at.left, at.top - self.room, bar.right - bar.left, bar.bottom - bar.top + self.room, SWP_NOACTIVATE | SWP_NOOWNERZORDER) }
+        // among the windows it only moves when it has to: in front of everything it would take the taskbar along, over every menu that is open
+        if let Some(b) = native::hwnd() {
+            self.sheet.above(b);
+        }
+        unsafe { SetWindowPos(self.sheet.hwnd, None, at.left, at.top - self.room, bar.right - bar.left, bar.bottom - bar.top + self.room, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER) }
     }
 
     /// The material decides how bright the things on it have to be.
@@ -122,7 +127,13 @@ impl Overlay {
 
     /// New colours of the bar.
     pub fn colors(&mut self, c: Colors) -> Result<()> {
-        self.strip.colors(c, self.icons.covers(), &self.look)
+        let covers = self.icons.covers().into_iter().chain(self.beside).collect();
+        self.strip.colors(c, covers, &self.look)
+    }
+
+    /// Windows throw another shadow beside the pieces.
+    pub fn shades(&mut self, s: Shades) {
+        self.strip.shades(s);
     }
 
     /// What is behind the taskbar now. It is shown with the next state.
@@ -147,6 +158,20 @@ impl Overlay {
     /// Which app has come to the front, None = no app.
     pub fn front(&mut self, id: Option<String>) {
         self.icons.front(id, &self.look);
+    }
+
+    /// How things look now, for what stands beside the icons.
+    pub fn look(&self) -> &Look {
+        &self.look
+    }
+
+    pub fn beside(&mut self, covers: Option<(f32, f32)>) {
+        self.beside = covers;
+    }
+
+    /// A window of ours that is no app is in front: none of the icons is.
+    pub fn alone(&mut self, yes: bool) {
+        self.icons.alone(yes, &self.look);
     }
 
     /// Which app is in front now, as far as it is known.
@@ -234,11 +259,14 @@ impl Overlay {
 
         let round = self.look.low;
         let made = (config.theme, (w, h), round, self.look.glass, light);
-        if let Some(mut d) = self.dress.take_if(|d| theme.is_none() || d.made != made) {
+        here().under.store(!round && w > h && theme.is_some_and(|t| t.turns) && native::edge() == (false, true), Relaxed);
+        // before the pieces become one their frames go: the bar of Windows would be there first, and they would run after it
+        let joins = plan::now().parts && !plan::PLANS[config.layout].parts;
+        if let Some(mut d) = self.dress.take_if(|d| theme.is_none() || joins || d.made != made) {
             d.leave(); // the new one comes while it goes
             self.leaving.push(d);
         }
-        if let (Some(t), None) = (theme, &self.dress) {
+        if let (Some(t), None) = (theme.filter(|_| !joins), &self.dress) {
             let d = Dress::new(&self.cv, t, made, &self.look)?;
             // below the icons and their tabs
             self.root.Children()?.InsertBelow(&d.over, &self.body)?;
@@ -397,8 +425,23 @@ impl Overlay {
         self.strip.clean()
     }
 
+    /// The wallpaper as the glass of the bar has it, see `Material`.
+    pub fn shared(&self) -> Option<(&Behind, u32)> {
+        self.strip.shared()
+    }
+
+    /// The colour the bar of Windows has at this place on the screen, see `Strip`.
+    pub fn plain(&self, at: (i32, i32)) -> [u8; 3] {
+        let bar = self.look.at;
+        self.strip.plain(if self.look.wide() { at.0 - bar.left } else { at.1 - bar.top } as f32, &self.look)
+    }
+
     pub fn canvas(&self) -> &Canvas {
         &self.cv
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.sheet.hwnd
     }
 
     /// Where the dots at the end of the apps are on the screen, as long as they are seen.

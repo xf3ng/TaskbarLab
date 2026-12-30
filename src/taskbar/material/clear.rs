@@ -1,7 +1,7 @@
 //! Glass one can see the wallpaper through. The material of the taskbar is drawn by Explorer and cannot be made clearer, so the
 //! desktop behind it is drawn once more on top: a little softer, bent and lit at the edges like a rounded pane.
 use crate::canvas::{Canvas, Look, soft, step};
-use crate::{desktop::{Behind, PAD}, native};
+use crate::{desktop::{Behind, PAD}, hue::{self, Tint}, native};
 use std::time::{Duration, Instant};
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::RECT;
@@ -21,7 +21,8 @@ const DARK: ([f32; 3], f32) = ([28., 23., 21.], 0.42);
 /// One colour of the wallpaper seen through it.
 fn through(p: [f32; 3], light: bool) -> [f32; 3] {
     let (own, much) = if light { LIGHT } else { DARK };
-    std::array::from_fn(|c| p[c] + (own[c] - p[c]) * much)
+    let dim = hue::now().dim();
+    std::array::from_fn(|c| (p[c] + (own[c] - p[c]) * much) * dim)
 }
 
 /// Whether it is so light at a place that what lies on it has to be dark.
@@ -38,20 +39,22 @@ impl Behind {
     }
 
     /// The middle of a pane, for the whole taskbar: what is seen of it while its edges move.
-    pub fn clear(&self) -> Vec<u8> {
+    pub fn clear(&self, tint: &Tint) -> Vec<u8> {
         let (w, h) = self.size();
         (0..w * h).flat_map(|i| {
-            let white = haze(w >= h, (i / w) as f32 / h as f32);
+            let down = (i / w) as f32 / h as f32;
+            let white = haze(w >= h, down);
             let p = self.px[((i / w + PAD) * self.w + i % w + PAD) as usize].map(|v| {
                 let v = v as f32 * (1. - SHADE);
-                (v + (255. - v) * white) as u8
+                v + (255. - v) * white
             });
-            [p[0], p[1], p[2], 255]
+            let p = tint.wash(p, 0., if w >= h { down } else { 0. });
+            [p[0] as u8, p[1] as u8, p[2] as u8, 255]
         }).collect()
     }
 
     /// Draws the pane `r` into a picture `w` pixels wide, whose origin is that of the taskbar. Premultiplied.
-    pub fn pane(&self, px: &mut [u8], w: i32, r: RECT, radius: f32, scale: f32) {
+    pub fn pane(&self, px: &mut [u8], w: i32, r: RECT, radius: f32, scale: f32, tint: &Tint) {
         let (a, b) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
         // a piece can be shrinking to nothing
         if a < 2. || b < 2. {
@@ -82,14 +85,20 @@ impl Behind {
                 let side = -(nx * 0.55 + ny * 0.84);
                 let (lit, low) = (side.max(0.), (-side).max(0.));
                 let bell = |at: f32, wide: f32| (-((e - at) / wide).powi(2)).exp();
-                let white = (haze(a >= b, (y - r.top) as f32 / b) + bell(0.87, 0.8) * (0.13 + 0.32 * lit * lit + 0.14 * low * low) + (-e / 4.7).exp() * (0.12 * lit + 0.05 * low)).min(1.);
+                let white = (bell(0.87, 0.8) * (0.13 + 0.32 * lit * lit + 0.14 * low * low) + (-e / 4.7).exp() * (0.12 * lit + 0.05 * low)).min(1.);
                 let dark = 0.1 * bell(3., 1.6) + SHADE;
                 let i = ((y * w + x) * 4) as usize;
-                for c in 0..3 {
+                let haze = haze(a >= b, (y - r.top) as f32 / b);
+                let own = std::array::from_fn(|c| {
                     // every colour is bent a little differently
                     let k = bend * (1. + (1. - c as f32) * 0.09);
                     let v = self.at(x as f32 - nx * k, y as f32 - ny * k, c) * (1. - dark);
-                    px[i + c] = ((v + (255. - v) * white) * cover + px[i + c] as f32 * (1. - cover)) as u8;
+                    v + (255. - v) * haze
+                });
+                // the light on its edge lies over the colour
+                let own = tint.wash(own, (-e / 7.).exp(), if a >= b { (y - r.top) as f32 / b } else { 0. });
+                for c in 0..3 {
+                    px[i + c] = ((own[c] + (255. - own[c]) * white) * cover + px[i + c] as f32 * (1. - cover)) as u8;
                 }
                 px[i + 3] = (255. * cover + px[i + 3] as f32 * (1. - cover)).ceil() as u8;
             }
@@ -104,6 +113,7 @@ pub struct Clear {
     rim: [(SpriteVisual, CompositionRoundedRectangleGeometry); 3], // the same with their edges, drawn once the pieces rest
     surfaces: Option<([CompositionDrawingSurface; 2], (i32, i32))>,
     pub fresh: bool, // there is another wallpaper, which is not drawn yet
+    tint: Tint, // what is drawn has this colour
     drawn: Option<([RECT; 3], f32)>, // the edges: where and how round
     place: ([RECT; 3], f32), // the pieces as last seen, and since when
     since: Instant,
@@ -120,7 +130,7 @@ impl Clear {
         };
         let glass = [one()?, one()?, one()?];
         let rim = [one()?, one()?, one()?];
-        Ok(Self { cv: cv.clone(), glass, rim, surfaces: None, fresh: false, drawn: None, place: Default::default(), since: Instant::now(), edged: 0. })
+        Ok(Self { cv: cv.clone(), glass, rim, surfaces: None, fresh: false, tint: Tint::default(), drawn: None, place: Default::default(), since: Instant::now(), edged: 0. })
     }
 
     /// The pieces of the bar changed, or their corners.
@@ -161,10 +171,27 @@ impl Clear {
             self.fresh = true;
         }
         let Some(([clear, rim], _)) = &self.surfaces else { return Ok(false) };
-        if self.fresh && b.size() == size {
-            self.fresh = false;
-            self.cv.fill(clear, size.0, size.1, &b.clear())?;
-            self.drawn = None;
+        let tint = hue::now();
+        // the edges are not taken away for another colour: they get it where they are
+        let other = self.tint != tint && b.size() == size;
+        if (self.fresh || other) && b.size() == size {
+            self.cv.fill(clear, size.0, size.1, &b.clear(&tint))?;
+            if std::mem::take(&mut self.fresh) {
+                self.drawn = None;
+            }
+            self.tint = tint;
+        }
+        let edges = |slots: [RECT; 3], bent: f32| -> Result<()> {
+            let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
+            for r in whole(slots) {
+                // the long bar ends at the edges of the screen: there its glass goes on, and only the free edge is lit
+                let r = if bent < 0.5 { beyond(r, native::rest(look.at), native::screen()) } else { r };
+                b.pane(&mut px, size.0, r, bent, look.scale, &tint);
+            }
+            self.cv.fill(rim, size.0, size.1, &px)
+        };
+        if let Some((slots, bent)) = self.drawn.filter(|_| other) {
+            edges(slots, bent)?;
         }
         let place = (slots, bent);
         if self.place != place {
@@ -173,13 +200,7 @@ impl Clear {
         if self.drawn != Some(place) {
             self.edged = 0.; // those of another place
             if stays && self.since.elapsed() > Duration::from_millis(40) {
-                let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
-                for r in whole(slots) {
-                    // the long bar ends at the edges of the screen: there its glass goes on, and only the free edge is lit
-                    let r = if bent < 0.5 { beyond(r, native::rest(look.at), native::screen()) } else { r };
-                    b.pane(&mut px, size.0, r, bent, look.scale);
-                }
-                self.cv.fill(rim, size.0, size.1, &px)?;
+                edges(slots, bent)?;
                 for ((_, s), r) in self.rim.iter().zip(slots) {
                     s.SetOffset(Vector2 { X: r.left as f32, Y: r.top as f32 })?;
                     s.SetSize(Vector2 { X: (r.right - r.left) as f32, Y: (r.bottom - r.top) as f32 })?;
@@ -228,7 +249,7 @@ mod tests {
     #[test]
     fn a_pane_stays_inside_its_place_and_is_clear_in_the_middle() {
         let mut px = vec![0u8; 200 * 48 * 4];
-        even(60).pane(&mut px, 200, RECT { left: 20, top: 0, right: 180, bottom: 48 }, 14., 1.);
+        even(60).pane(&mut px, 200, RECT { left: 20, top: 0, right: 180, bottom: 48 }, 14., 1., &Tint::default());
         let at = |x: usize, y: usize| &px[(y * 200 + x) * 4..(y * 200 + x) * 4 + 4];
         assert_eq!((at(19, 24)[3], at(180, 24)[3], at(20, 0)[3]), (0, 0, 0), "outside, and its corner");
         assert_eq!(at(100, 24)[3], 255);
@@ -239,8 +260,8 @@ mod tests {
     #[test]
     fn the_edges_come_without_a_change_in_the_middle() {
         let mut px = vec![0u8; 200 * 48 * 4];
-        even(60).pane(&mut px, 200, RECT { left: 0, top: 0, right: 200, bottom: 48 }, 14., 1.);
-        let clear = even(60).clear();
+        even(60).pane(&mut px, 200, RECT { left: 0, top: 0, right: 200, bottom: 48 }, 14., 1., &Tint::default());
+        let clear = even(60).clear(&Tint::default());
         assert_eq!(clear.len(), px.len());
         assert!((20..28).all(|y| px[(y * 200 + 100) * 4].abs_diff(clear[(y * 200 + 100) * 4]) <= 4));
     }
@@ -248,8 +269,8 @@ mod tests {
     #[test]
     fn a_pane_may_reach_beyond_the_taskbar() {
         let mut px = vec![0u8; 200 * 48 * 4];
-        even(60).pane(&mut px, 200, RECT { left: -30, top: -5, right: 260, bottom: 60 }, 14., 1.);
-        even(60).pane(&mut px, 200, RECT { left: 50, top: 0, right: 50, bottom: 48 }, 14., 1.);
+        even(60).pane(&mut px, 200, RECT { left: -30, top: -5, right: 260, bottom: 60 }, 14., 1., &Tint::default());
+        even(60).pane(&mut px, 200, RECT { left: 50, top: 0, right: 50, bottom: 48 }, 14., 1., &Tint::default());
     }
 
     #[test]
